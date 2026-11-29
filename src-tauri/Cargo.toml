@@ -1,6 +1,6 @@
 [package]
 name = "devdrivr"
-version = "0.1.125"
+version = "0.1.126"
 description = "devdrivr — developer utility workspace"
 authors = ["devdrivr"]
 edition = "2021"
