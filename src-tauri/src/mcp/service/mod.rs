@@ -30,6 +30,7 @@ mod notes_upsert;
 mod paging;
 mod prompt_templates;
 mod request_fields;
+mod request_secrets;
 mod resource_type;
 mod rows;
 mod search;
@@ -369,7 +370,7 @@ impl DevdrivrMcpService {
 
     /// WARNING: emits no change events. Use only where no Tauri runtime exists.
     #[cfg(test)]
-    fn new_detached(pool: SqlitePool, settings: SharedSettings) -> Self {
+    pub(super) fn new_detached(pool: SqlitePool, settings: SharedSettings) -> Self {
         Self {
             pool,
             settings,

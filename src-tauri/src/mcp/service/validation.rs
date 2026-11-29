@@ -199,7 +199,11 @@ pub(super) fn normalize_api_header_entry(entry: Value) -> std::result::Result<Va
             )))
         }
     };
-    Ok(json!({ "key": key, "value": value, "enabled": enabled }))
+    let mut header = json!({ "key": key, "value": value, "enabled": enabled });
+    if obj.get("sensitive") == Some(&Value::Bool(true)) {
+        header["sensitive"] = Value::Bool(true);
+    }
+    Ok(header)
 }
 
 /// Accept a method the API Client can send.

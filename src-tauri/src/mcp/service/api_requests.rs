@@ -1,4 +1,5 @@
-use super::*;
+use super::{request_secrets::*, *};
+use futures_util::TryStreamExt;
 
 #[tool_router(router = api_requests_router, vis = "pub(super)")]
 impl DevdrivrMcpService {
@@ -32,7 +33,7 @@ impl DevdrivrMcpService {
     }
 
     #[tool(
-        description = "List saved API client requests. Auth secrets are redacted unless allowed."
+        description = "List saved API client requests. Credentials are redacted unless allowed."
     , output_schema = list_page_schema("apiRequests"))]
     pub(super) async fn api_requests_list(
         &self,
@@ -41,15 +42,24 @@ impl DevdrivrMcpService {
         self.ensure_permission("apiRequests", "read").await?;
         let expose_auth = self.settings.read().await.api_requests_expose_secrets;
         let page = PageRequest::parse(args.limit, args.cursor.as_deref())?;
-        let (total, rows) = self
-            .page_rows::<ApiRequestRow>(
-                resource_table(ResourceType::ApiRequests),
-                &resource_filter(ResourceType::ApiRequests),
-                resource_order(ResourceType::ApiRequests),
-                args.query.as_deref(),
-                page,
-            )
-            .await?;
+        let query = args
+            .query
+            .as_deref()
+            .map(str::trim)
+            .filter(|query| !query.is_empty());
+        let (total, rows) = match query {
+            Some(query) if !expose_auth => self.page_public_api_requests(query, page).await?,
+            _ => {
+                self.page_rows::<ApiRequestRow>(
+                    resource_table(ResourceType::ApiRequests),
+                    &resource_filter(ResourceType::ApiRequests),
+                    resource_order(ResourceType::ApiRequests),
+                    query,
+                    page,
+                )
+                .await?
+            }
+        };
         let mut values = Vec::with_capacity(rows.len());
         for row in rows {
             values.push(self.api_request_value(row, expose_auth).await?);
@@ -88,15 +98,23 @@ impl DevdrivrMcpService {
             Some(mode) => Some(validate_body_mode(&mode)?),
             None => None,
         };
+        let sensitive_query_params =
+            merge_sensitive_query_names(Vec::new(), args.sensitive_query_params);
+        let url = resolve_url_secrets(
+            &require_non_blank("url", &args.url)?,
+            None,
+            &sensitive_query_params,
+        )?;
+        let headers = resolve_header_secrets(args.headers.unwrap_or(Value::Null), None)?;
         sqlx::query(
-            "INSERT INTO api_requests (id, collection_id, name, method, url, headers, body, body_mode, auth, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
+            "INSERT INTO api_requests (id, collection_id, name, method, url, headers, body, body_mode, auth, created_at, updated_at, sensitive_query_params) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
         )
         .bind(&id)
         .bind(folder_id)
         .bind(require_non_blank("name", &args.name)?)
         .bind(&method)
-        .bind(require_non_blank("url", &args.url)?)
-        .bind(normalize_api_headers(args.headers)?)
+        .bind(url)
+        .bind(headers)
         .bind(args.body.unwrap_or_default())
         .bind(body_mode_for_method(&method, body_mode))
         .bind(match args.auth {
@@ -105,6 +123,7 @@ impl DevdrivrMcpService {
         })
         .bind(now)
         .bind(now)
+        .bind(json!(sensitive_query_params).to_string())
         .execute(&self.pool)
         .await
         .map_err(db_error)?;
@@ -142,7 +161,7 @@ impl DevdrivrMcpService {
             None => current.auth,
         };
         let headers = match args.headers {
-            Some(value) => normalize_api_headers(Some(value))?,
+            Some(value) => resolve_header_secrets(value, Some(&current.headers))?,
             None => current.headers,
         };
         let folder_id = resolve_folder_alias(args.folder_id, args.collection_id)?
@@ -153,8 +172,16 @@ impl DevdrivrMcpService {
             Some(name) => require_non_blank("name", &name)?,
             None => current.name,
         };
+        let sensitive_query_params = merge_sensitive_query_names(
+            read_query_names(&current.sensitive_query_params),
+            args.sensitive_query_params,
+        );
         let url = match args.url {
-            Some(url) => require_non_blank("url", &url)?,
+            Some(url) => resolve_url_secrets(
+                &require_non_blank("url", &url)?,
+                Some(&current.url),
+                &sensitive_query_params,
+            )?,
             None => current.url,
         };
         let method = match args.method {
@@ -168,7 +195,7 @@ impl DevdrivrMcpService {
             None => Some(current.body_mode),
         };
         let updated = sqlx::query(
-            "UPDATE api_requests SET collection_id=$2, name=$3, method=$4, url=$5, headers=$6, body=$7, body_mode=$8, auth=$9, updated_at=$10 WHERE id=$1 AND deleted_at IS NULL AND ($11 IS NULL OR updated_at = $11)",
+            "UPDATE api_requests SET collection_id=$2, name=$3, method=$4, url=$5, headers=$6, body=$7, body_mode=$8, auth=$9, updated_at=$10, sensitive_query_params=$12 WHERE id=$1 AND deleted_at IS NULL AND ($11 IS NULL OR updated_at = $11)",
         )
         .bind(&args.id)
         .bind(folder_id)
@@ -179,8 +206,9 @@ impl DevdrivrMcpService {
         .bind(args.body.unwrap_or(current.body))
         .bind(body_mode_for_method(&method, body_mode))
         .bind(auth)
-        .bind(now_ms())
+        .bind(now_ms().max(current.updated_at + 1))
         .bind(args.expected_updated_at)
+        .bind(json!(sensitive_query_params).to_string())
         .execute(&self.pool)
         .await
         .map_err(db_error)?;
@@ -224,5 +252,36 @@ impl DevdrivrMcpService {
         }
         self.emit_changed("apiRequests", "delete", Some(args.id));
         to_json_text(json!({ "trashed": true }))
+    }
+}
+
+impl DevdrivrMcpService {
+    async fn page_public_api_requests(
+        &self,
+        query: &str,
+        page: PageRequest,
+    ) -> Result<(i64, Vec<ApiRequestRow>), McpError> {
+        let query = query.to_ascii_lowercase();
+        let mut rows = sqlx::query_as::<_, ApiRequestRow>(
+            "SELECT * FROM api_requests WHERE deleted_at IS NULL ORDER BY name, id",
+        )
+        .fetch(&self.pool);
+        let mut total = 0;
+        let mut selected = Vec::new();
+        while let Some(row) = rows.try_next().await.map_err(db_error)? {
+            let fields = SavedRequestFields::read(
+                &row.url,
+                &row.headers,
+                &row.sensitive_query_params,
+                false,
+            );
+            if fields.matches(&row.name, &row.method, &row.body, &query) {
+                if total >= page.offset() && selected.len() <= page.limit {
+                    selected.push(row);
+                }
+                total += 1;
+            }
+        }
+        Ok((total, selected))
     }
 }

@@ -1,4 +1,4 @@
-use super::*;
+use super::{request_secrets::SavedRequestFields, *};
 use futures_util::TryStreamExt;
 use std::{
     cmp::{Ordering, Reverse},
@@ -13,6 +13,7 @@ struct SearchRow {
     detail: String,
     context: String,
     headers: String,
+    sensitive_query_params: String,
     tags: String,
     created_at: i64,
     updated_at: i64,
@@ -142,7 +143,7 @@ impl PartialEq for SearchHit {
 
 impl Eq for SearchHit {}
 
-fn search_sql(resource: ResourceType) -> String {
+fn search_sql(resource: ResourceType, expose_secrets: bool) -> String {
     // These projections match the fields used for scoring and summaries. In particular,
     // snippets retain the same fragment ordering used when fetching a full record.
     let fields = match resource {
@@ -158,13 +159,22 @@ fn search_sql(resource: ResourceType) -> String {
         ResourceType::PromptTemplates => "name AS title, prompt AS content, 0 AS pinned, author, description AS detail, CASE WHEN $2 THEN category ELSE '' END AS context, '[]' AS headers, tags",
         ResourceType::ApiRequests => "name AS title, url AS content, 0 AS pinned, '' AS author, method AS detail, CASE WHEN $2 THEN body ELSE '' END AS context, CASE WHEN $2 THEN headers ELSE '[]' END AS headers, '[]' AS tags",
     };
+    let query_names = match resource {
+        ResourceType::ApiRequests => "sensitive_query_params",
+        _ => "'[]'",
+    };
+    let filter = if resource == ResourceType::ApiRequests && !expose_secrets {
+        // A raw SQL search would let a hidden value affect whether a request matched.
+        "deleted_at IS NULL AND $1 IS NOT NULL".to_owned()
+    } else {
+        resource_filter(resource)
+    };
     format!(
-        "SELECT id, created_at, updated_at, {fields} FROM {table}
+        "SELECT id, created_at, updated_at, {fields}, {query_names} AS sensitive_query_params FROM {table}
          WHERE ({filter})
          AND ($3 IS NULL OR created_at >= $3) AND ($4 IS NULL OR created_at <= $4)
          AND ($5 IS NULL OR updated_at >= $5) AND ($6 IS NULL OR updated_at <= $6)",
         table = resource_table(resource),
-        filter = resource_filter(resource),
     )
 }
 
@@ -181,11 +191,18 @@ impl DevdrivrMcpService {
             .map(str::trim)
             .filter(|query| !query.is_empty())
             .map(str::to_lowercase);
+        let public_query = args
+            .query
+            .as_deref()
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase();
+        let expose_secrets = self.settings.read().await.api_requests_expose_secrets;
         let mut hits = BinaryHeap::<SearchHit>::with_capacity(limit);
         let mut total_matches = 0;
 
         for resource in resource_types {
-            let sql = search_sql(resource);
+            let sql = search_sql(resource, expose_secrets);
             let mut rows = sqlx::query_as::<_, SearchRow>(&sql)
                 .bind(&pattern)
                 .bind(query.is_some())
@@ -194,7 +211,22 @@ impl DevdrivrMcpService {
                 .bind(args.updated_after)
                 .bind(args.updated_before)
                 .fetch(&self.pool);
-            while let Some(row) = rows.try_next().await.map_err(db_error)? {
+            while let Some(mut row) = rows.try_next().await.map_err(db_error)? {
+                if resource == ResourceType::ApiRequests && !expose_secrets {
+                    let fields = SavedRequestFields::read(
+                        &row.content,
+                        &row.headers,
+                        &row.sensitive_query_params,
+                        false,
+                    );
+                    if !public_query.is_empty()
+                        && !fields.matches(&row.title, &row.detail, &row.context, &public_query)
+                    {
+                        continue;
+                    }
+                    row.content = fields.url;
+                    row.headers = fields.headers.to_string();
+                }
                 let tags = parse_json(&row.tags, json!([]));
                 let normalized_tags: Vec<String> = tags
                     .as_array()

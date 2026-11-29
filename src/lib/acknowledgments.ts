@@ -166,6 +166,12 @@ export const CARGO_DEPENDENCIES: readonly Attribution[] = [
     copyright: 'Alex Crichton and The Tokio Authors',
   },
   {
+    name: 'percent-encoding',
+    version: '2.3.2',
+    license: 'MIT OR Apache-2.0',
+    copyright: 'The rust-url developers',
+  },
+  {
     name: 'rmcp',
     version: '2.1.0',
     license: 'Apache-2.0',

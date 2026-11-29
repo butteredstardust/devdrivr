@@ -94,6 +94,19 @@ describe('serializeApiExport', () => {
     expect(result.warnings).toEqual([])
   })
 
+  it('keeps imported credential metadata in a library backup', async () => {
+    const firstRequest = REQUESTS[0]!
+    const headers = [{ key: 'X-Custom', value: 'fixture-header', enabled: true, sensitive: true }]
+    const content = serializeApiExport({
+      collections: COLLECTIONS,
+      requests: [{ ...firstRequest, headers, sensitiveQueryParams: ['custom'] }],
+      environments: [],
+      activeEnvironmentId: null,
+    })
+    const result = await importApiSpec({ content, filename: 'devdrivr-api-backup.json' })
+    expect(result.requests[0]).toMatchObject({ headers, sensitiveQueryParams: ['custom'] })
+  })
+
   it('keeps the collection hierarchy and each request placement', async () => {
     const result = await importApiSpec({
       content: exportAll(),

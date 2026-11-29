@@ -292,6 +292,8 @@ pub(super) struct ApiRequestCreateArgs {
     pub(super) method: String,
     pub(super) url: String,
     pub(super) headers: Option<Value>,
+    /// Query parameter names whose values should be protected on MCP reads.
+    pub(super) sensitive_query_params: Option<Vec<String>>,
     pub(super) body: Option<String>,
     pub(super) body_mode: Option<String>,
     pub(super) auth: Option<Value>,
@@ -307,6 +309,8 @@ pub(super) struct ApiRequestUpdateArgs {
     pub(super) method: Option<String>,
     pub(super) url: Option<String>,
     pub(super) headers: Option<Value>,
+    /// Query parameter names whose values should be protected on MCP reads.
+    pub(super) sensitive_query_params: Option<Vec<String>>,
     pub(super) body: Option<String>,
     pub(super) body_mode: Option<String>,
     pub(super) auth: Option<Value>,

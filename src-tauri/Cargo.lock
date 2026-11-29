@@ -992,6 +992,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "futures-util",
+ "percent-encoding",
  "pulldown-cmark",
  "rmcp",
  "serde",

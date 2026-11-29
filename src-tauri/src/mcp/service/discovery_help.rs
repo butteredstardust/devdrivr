@@ -172,7 +172,8 @@ pub(super) fn render_introspection(
                     "name": "string",
                     "method": "string",
                     "url": "string",
-                    "headers": "{ key, value, enabled }[] (a flat header map is converted on write)",
+                    "sensitiveQueryParams": "string[] (names of query parameters with protected values)",
+                    "headers": "{ key, value, enabled, sensitive? }[] (a flat header map is converted on write)",
                     "body": "string",
                     "bodyMode": "string",
                     "auth": "{ type: none } | { type: bearer, token } | { type: basic, username, password }",
@@ -187,7 +188,9 @@ pub(super) fn render_introspection(
                 "redaction": {
                     "authSecretsRedactedByDefault": !settings.api_requests_expose_secrets,
                     "redactedValue": REDACTED_AUTH_VALUE,
-                    "marker": "__devdrivrRedacted"
+                    "marker": "__devdrivrRedacted",
+                    "protectedFields": ["saved auth secrets", "credential headers", "credential query parameters"],
+                    "searchesVisibleValues": true
                 },
                 "example": {
                     "name": "Get user",
@@ -380,7 +383,7 @@ fn tool_pitfall(name: &str) -> &'static str {
         "note_assets_get" => "Pass the UUID after devdrivr-asset: in note Markdown to read the original image.",
         "note_assets_delete" => "A reference from either a live or trashed note prevents deletion.",
         "api_requests_list" | "api_requests_get" => {
-            "Auth secrets are redacted unless API request secret exposure is enabled in MCP settings."
+            "Protected auth, header, and query values are redacted unless secret exposure is enabled."
         }
         "api_requests_create" | "api_requests_update" => {
             "This saves the request definition only; it does not execute the HTTP request."
@@ -524,9 +527,10 @@ Write access:
 4. Restart the MCP client if it caches tool context.
 
 API request secrets:
-- Auth secrets are redacted by default.
+- Saved auth and protected header and query values are redacted by default.
+- Mark a custom header with `sensitive: true` or list custom query names in `sensitiveQueryParams`.
 - Current `apiRequestsExposeSecrets`: `{expose_secrets}`.
-- Redacted values use `{redacted}` and include `__devdrivrRedacted: true`.
+- Redacted values use `{redacted}`. The auth object also includes `__devdrivrRedacted: true`.
 - The MCP API key itself is never returned by help or introspection.
 "#,
         permissions = serde_json::to_string_pretty(&settings.permissions)

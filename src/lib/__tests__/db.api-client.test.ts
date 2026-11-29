@@ -57,6 +57,22 @@ describe('API Client persistence', () => {
     await expect(db.loadApiRequests()).resolves.toEqual([request])
   })
 
+  it('keeps credential metadata through import, reload and desktop edits', async () => {
+    const db = await import('@/lib/db')
+    const protectedRequest: ApiRequest = {
+      ...request,
+      url: '{{baseUrl}}/users?custom=fixture-value',
+      headers: [{ key: 'X-Custom', value: 'fixture-header', enabled: true, sensitive: true }],
+      sensitiveQueryParams: ['custom'],
+    }
+    await db.saveApiImport([collection], [protectedRequest])
+    const [saved] = await db.loadApiRequests()
+    expect(saved).toEqual(protectedRequest)
+    if (!saved) throw new Error('Missing imported request')
+    await db.saveApiRequest({ ...saved, name: 'Edited' })
+    await expect(db.loadApiRequests()).resolves.toEqual([{ ...protectedRequest, name: 'Edited' }])
+  })
+
   it('imports collections before the requests that reference them', async () => {
     const db = await import('@/lib/db')
 

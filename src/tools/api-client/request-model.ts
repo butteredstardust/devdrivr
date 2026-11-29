@@ -52,6 +52,7 @@ export type RequestDraft = {
   method: string
   url: string
   headers: ApiHeader[]
+  sensitiveQueryParams?: string[]
   body: string
   bodyMode: string
   auth: ApiRequestAuth
@@ -299,6 +300,7 @@ export function draftsMatch(a: RequestDraft, b: RequestDraft): boolean {
     a.url === b.url &&
     a.body === b.body &&
     a.bodyMode === b.bodyMode &&
+    JSON.stringify(a.sensitiveQueryParams ?? []) === JSON.stringify(b.sensitiveQueryParams ?? []) &&
     JSON.stringify(a.auth) === JSON.stringify(b.auth) &&
     JSON.stringify(a.headers) === JSON.stringify(b.headers)
   )
@@ -311,6 +313,7 @@ export function isDraftDirty(draft: RequestDraft, saved: ApiRequest | undefined)
       method: saved.method,
       url: saved.url,
       headers: saved.headers,
+      ...(saved.sensitiveQueryParams ? { sensitiveQueryParams: saved.sensitiveQueryParams } : {}),
       body: saved.body,
       bodyMode: saved.bodyMode,
       auth: saved.auth,

@@ -151,6 +151,12 @@ pub fn run() {
             sql: include_str!("../migrations/020_note_external_key.sql"),
             kind: MigrationKind::Up,
         },
+        Migration {
+            version: 21,
+            description: "track sensitive API request query parameters",
+            sql: include_str!("../migrations/021_api_sensitive_query_params.sql"),
+            kind: MigrationKind::Up,
+        },
     ];
 
     let builder = tauri::Builder::default();

@@ -282,6 +282,7 @@ export function CollectionsSidebar({
       method: req.method,
       url: req.url,
       headers: req.headers,
+      ...(req.sensitiveQueryParams ? { sensitiveQueryParams: req.sensitiveQueryParams } : {}),
       body: req.body,
       bodyMode: req.bodyMode,
       auth: req.auth,

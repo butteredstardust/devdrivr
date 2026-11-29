@@ -355,11 +355,16 @@ export const apiCollectionRowSchema = z
     return collection
   })
 
-const apiHeaderSchema = z.object({
-  key: z.string(),
-  value: z.string().default(''),
-  enabled: z.boolean().default(true),
-})
+const apiHeaderSchema = z
+  .object({
+    key: z.string(),
+    value: z.string().default(''),
+    enabled: z.boolean().default(true),
+    sensitive: z.boolean().optional(),
+  })
+  .transform(
+    ({ sensitive, ...header }): ApiHeader => (sensitive ? { ...header, sensitive } : header)
+  )
 
 const apiRequestAuthSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('none') }),
@@ -425,6 +430,7 @@ export const apiRequestRowSchema = z
     body: z.string(),
     body_mode: z.string(),
     auth: z.string(),
+    sensitive_query_params: z.string().optional(),
     created_at: z.number(),
     updated_at: z.number(),
     deleted_at: z.number().nullable().optional(),
@@ -443,6 +449,8 @@ export const apiRequestRowSchema = z
       createdAt: row.created_at,
       updatedAt: row.updated_at,
     }
+    const sensitiveQueryParams = parseStringArray(row.sensitive_query_params)
+    if (sensitiveQueryParams.length > 0) request.sensitiveQueryParams = sensitiveQueryParams
     if (row.deleted_at != null) request.deletedAt = row.deleted_at
     return request
   })

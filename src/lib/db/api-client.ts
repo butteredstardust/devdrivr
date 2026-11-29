@@ -151,9 +151,9 @@ async function loadApiRequestsByTrash(trashed: boolean): Promise<ApiRequest[]> {
 
 function buildSaveApiRequest(req: ApiRequest): BatchStatement {
   return {
-    sql: `INSERT INTO api_requests (id, collection_id, name, method, url, headers, body, body_mode, auth, created_at, updated_at, deleted_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
-       ON CONFLICT(id) DO UPDATE SET collection_id=$2, name=$3, method=$4, url=$5, headers=$6, body=$7, body_mode=$8, auth=$9, updated_at=$11`,
+    sql: `INSERT INTO api_requests (id, collection_id, name, method, url, headers, body, body_mode, auth, created_at, updated_at, deleted_at, sensitive_query_params)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+       ON CONFLICT(id) DO UPDATE SET collection_id=$2, name=$3, method=$4, url=$5, headers=$6, body=$7, body_mode=$8, auth=$9, updated_at=$11, sensitive_query_params=$13`,
     params: [
       req.id,
       req.collectionId,
@@ -167,6 +167,7 @@ function buildSaveApiRequest(req: ApiRequest): BatchStatement {
       req.createdAt,
       req.updatedAt,
       req.deletedAt ?? null,
+      JSON.stringify(req.sensitiveQueryParams ?? []),
     ],
   }
 }

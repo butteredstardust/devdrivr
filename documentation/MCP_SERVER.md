@@ -5,7 +5,7 @@ Use the local Model Context Protocol (MCP) server to let CLI agents use devdrivr
 The MCP server uses these local-first settings:
 
 - It binds to `127.0.0.1` only.
-- It uses bearer-token authentication.
+- It uses bearer-token authentication. HTTP requests with an Origin header must come from the configured loopback address or localhost on the MCP port.
 - It is disabled by default on first run.
 - It starts automatically when devdrivr starts if MCP is enabled.
 - It reads and writes the same local SQLite database as the desktop app.
@@ -53,7 +53,7 @@ Open **Settings > MCP** before you connect an MCP client.
 | Port                       | Local MCP port. Default is `17347`; valid range is `1024-65535`  |
 | API key                    | Bearer token required by MCP clients                             |
 | Permissions                | Per-resource read/create/update/delete access                    |
-| Expose API request secrets | Controls whether saved API request auth secrets are returned     |
+| Expose API request secrets | Controls whether protected API request values are returned       |
 
 Use the settings panel to check status, start, stop, restart, copy keys, and rotate keys.
 
@@ -107,7 +107,7 @@ Use the smallest permission set for the task. Replacing existing image bytes und
 
 The server never returns the MCP API key through `help` or `introspect`.
 
-Saved API request authentication secrets are redacted by default. Redacted fields use:
+Saved bearer tokens, basic-auth passwords, and protected header and query values are redacted by default. The auth object uses:
 
 ```json
 {
@@ -116,7 +116,9 @@ Saved API request authentication secrets are redacted by default. Redacted field
 }
 ```
 
-When **Expose API request secrets** is disabled, agents can list and update API requests without bearer tokens or basic-auth passwords. Updating a redacted value keeps the existing secret unless the agent supplies a new value.
+Headers and URL query parameters use `***REDACTED***` as the value. When that value is sent back on an update, devdrivr keeps the saved value for the same header or parameter. Supply a new value to replace it. Search and list filters use the values visible to the caller.
+
+Postman and OpenAPI API-key imports retain the header or parameter name as protected metadata. MCP writes can mark custom headers with `sensitive: true` and add query names with `sensitiveQueryParams`. Common credential names such as `Authorization`, `Cookie`, `X-API-Key`, and `access_token` are protected on older requests too. Request bodies and custom credentials previously saved without metadata remain ordinary request content.
 
 ## Useful Agent Workflows
 
@@ -282,7 +284,7 @@ non-ASCII letter does not match.
 | Permission denied            | Enable the specific resource action in Settings > MCP             |
 | Port already in use          | Change the MCP port in Settings > MCP and restart                 |
 | Missing data in results      | Check resource permissions and search filters                     |
-| API auth fields are redacted | Enable secret exposure only if the task requires it               |
+| API credentials are redacted | Enable secret exposure only if the task requires it               |
 
 For agent discovery, call:
 

@@ -42,6 +42,9 @@ export function serializeApiExport(input: ApiExportInput): string {
       body: request.body,
       bodyMode: request.bodyMode,
       auth: request.auth,
+      ...(request.sensitiveQueryParams
+        ? { sensitiveQueryParams: request.sensitiveQueryParams }
+        : {}),
       collectionKey: collection?.key ?? null,
       collectionName: collection?.name ?? null,
     }

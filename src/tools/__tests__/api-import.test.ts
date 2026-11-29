@@ -62,6 +62,40 @@ describe('api import parser', () => {
       key: 'X-API-Key',
       value: '{{apiKey}}',
       enabled: true,
+      sensitive: true,
+    })
+  })
+
+  it('marks custom query API keys in Postman requests', async () => {
+    const result = await importApiSpec({
+      filename: 'collection.json',
+      content: JSON.stringify({
+        info: {
+          name: 'Examples',
+          schema: 'https://schema.getpostman.com/json/collection/v2.1.0/collection.json',
+        },
+        item: [
+          {
+            name: 'Read pets',
+            request: {
+              method: 'GET',
+              url: 'https://example.test/pets?view=compact',
+              auth: {
+                type: 'apikey',
+                apikey: [
+                  { key: 'key', value: 'custom key' },
+                  { key: 'value', value: 'fixture-value' },
+                  { key: 'in', value: 'query' },
+                ],
+              },
+            },
+          },
+        ],
+      }),
+    })
+    expect(result.requests[0]).toMatchObject({
+      url: 'https://example.test/pets?view=compact&custom%20key=fixture-value',
+      sensitiveQueryParams: ['custom key'],
     })
   })
 
@@ -115,6 +149,7 @@ paths:
       key: 'X-API-Key',
       value: '{{ApiKey}}',
       enabled: true,
+      sensitive: true,
     })
     expect(result.requests[1]).toMatchObject({
       name: 'updatePet',

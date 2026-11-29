@@ -319,7 +319,7 @@ export type ApiCollection = {
   deletedAt?: number
 }
 
-export type ApiHeader = { key: string; value: string; enabled: boolean }
+export type ApiHeader = { key: string; value: string; enabled: boolean; sensitive?: boolean }
 
 export type ApiRequestAuth =
   | { type: 'none' }
@@ -333,6 +333,7 @@ export type ApiRequest = {
   method: string
   url: string
   headers: ApiHeader[]
+  sensitiveQueryParams?: string[]
   body: string
   bodyMode: string
   auth: ApiRequestAuth

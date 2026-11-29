@@ -2,7 +2,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use sqlx::FromRow;
 
-use super::{parse_json, redacted_auth};
+use super::{parse_json, redacted_auth, request_secrets::SavedRequestFields};
 
 #[derive(Debug, Serialize, FromRow)]
 pub(super) struct NoteRow {
@@ -92,6 +92,7 @@ pub(super) struct ApiRequestRow {
     pub(super) name: String,
     pub(super) method: String,
     pub(super) url: String,
+    pub(super) sensitive_query_params: String,
     pub(super) headers: String,
     pub(super) body: String,
     pub(super) body_mode: String,
@@ -198,6 +199,12 @@ pub(super) fn api_request_to_json(
     folder_path: Vec<String>,
     expose_auth: bool,
 ) -> Value {
+    let fields = SavedRequestFields::read(
+        &row.url,
+        &row.headers,
+        &row.sensitive_query_params,
+        expose_auth,
+    );
     json!({
         "id": row.id,
         "collectionId": row.collection_id,
@@ -205,8 +212,9 @@ pub(super) fn api_request_to_json(
         "folderPath": folder_path,
         "name": row.name,
         "method": row.method,
-        "url": row.url,
-        "headers": parse_json(&row.headers, json!([])),
+        "url": fields.url,
+        "headers": fields.headers,
+        "sensitiveQueryParams": fields.sensitive_query_params,
         "body": row.body,
         "bodyMode": row.body_mode,
         "auth": redacted_auth(parse_json(&row.auth, json!({ "type": "none" })), expose_auth),
@@ -277,6 +285,7 @@ mod tests {
             name: "Create user".to_string(),
             method: "POST".to_string(),
             url: "{{baseUrl}}/users".to_string(),
+            sensitive_query_params: "[]".to_string(),
             headers: json!([{ "key": "X-Trace", "value": "{{traceId}}", "enabled": true }])
                 .to_string(),
             body: r#"{"name":"Ada"}"#.to_string(),
