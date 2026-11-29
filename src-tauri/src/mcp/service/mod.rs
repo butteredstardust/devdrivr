@@ -1,4 +1,4 @@
-use std::{cmp::Ordering, sync::Arc, time::Duration};
+use std::{sync::Arc, time::Duration};
 
 use rmcp::{
     handler::server::{router::tool::ToolRouter, wrapper::Parameters},
@@ -32,6 +32,7 @@ mod prompt_templates;
 mod request_fields;
 mod resource_type;
 mod rows;
+mod search;
 mod snippets;
 mod trash;
 mod validation;

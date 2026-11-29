@@ -223,6 +223,18 @@ Notes render CommonMark with GFM tables, strikethrough, autolinks, and task list
 
 Call `notes_get` to read the Markdown. When an image destination is `devdrivr-asset:<uuid>`, pass the UUID as `id` to `note_assets_get`. This also works for images added in the desktop app. The result contains one image block with the MIME type and standard base64 bytes for an image of up to 10 MiB. An unknown ID returns a not-found error.
 
+## Find tasks and favorite snippets
+
+List high-priority, unfinished tasks due before today on the computer running devdrivr:
+
+```text
+notes_list({ "taskPriority": "high", "overdue": true, "limit": 25 })
+```
+
+Use `taskStatus`, `taskPriority`, and inclusive `taskDueFrom` and `taskDueThrough` dates in `YYYY-MM-DD` form. Combine them with folder, tag, or text filters. Due-date filters exclude notes without task status or a due date. `overdue: true` also excludes completed tasks and tasks due today. Compact results include `taskStatus`, `taskPriority`, and `taskDueDate` even when Markdown is omitted.
+
+Set `favorite: true` or `favorite: false` in `snippets_create` or `snippets_update`. Use the same filter in `snippets_list` to find favorites or other snippets. Existing snippets with the legacy favorite tag still count as favorites.
+
 ## Notes on list responses
 
 **Behavior change.** `notes_list` omits `content` by default and returns `contentLength` in UTF-8 bytes. Set `includeContent: true` or call `notes_get` or `multi_get` for full content. Optional `folderId`, `folder`, `tag`, and `externalKey` filters can be combined with `query` and pagination.

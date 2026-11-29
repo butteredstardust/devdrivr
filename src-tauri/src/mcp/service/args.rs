@@ -14,6 +14,14 @@ pub(super) struct ListArgs {
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub(super) struct SnippetListArgs {
+    #[serde(flatten)]
+    pub(super) page: ListArgs,
+    /// Filter by favorite status. Omit to include both favorites and other snippets.
+    pub(super) favorite: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct NoteListArgs {
     pub(super) query: Option<String>,
@@ -25,6 +33,14 @@ pub(super) struct NoteListArgs {
     pub(super) folder: Option<String>,
     pub(super) tag: Option<String>,
     pub(super) external_key: Option<String>,
+    pub(super) task_status: Option<String>,
+    pub(super) task_priority: Option<String>,
+    /// Earliest due date to include (YYYY-MM-DD).
+    pub(super) task_due_from: Option<String>,
+    /// Latest due date to include (YYYY-MM-DD).
+    pub(super) task_due_through: Option<String>,
+    /// Only unfinished tasks due before today on the computer running devdrivr.
+    pub(super) overdue: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -205,6 +221,7 @@ pub(super) struct SnippetCreateArgs {
     pub(super) description: Option<String>,
     pub(super) fragments: Option<Vec<SnippetFragmentInput>>,
     pub(super) tags: Option<Vec<String>>,
+    pub(super) favorite: Option<bool>,
     pub(super) folder_id: Option<String>,
     pub(super) folder: Option<String>,
 }
@@ -219,6 +236,7 @@ pub(super) struct SnippetUpdateArgs {
     pub(super) description: Option<String>,
     pub(super) fragments: Option<Vec<SnippetFragmentInput>>,
     pub(super) tags: Option<Vec<String>>,
+    pub(super) favorite: Option<bool>,
     pub(super) folder_id: Option<String>,
     pub(super) folder: Option<String>,
     /// The `updatedAt` the caller last read. A different value fails with `CONFLICT`.

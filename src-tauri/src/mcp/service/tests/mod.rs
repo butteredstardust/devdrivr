@@ -1054,3 +1054,5 @@ fn system_inboxes_are_immutable_and_default_language_is_snippets_only() {
 }
 
 mod note_sync;
+
+mod search_and_filters;

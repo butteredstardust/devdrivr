@@ -19,7 +19,35 @@ pub(super) fn render_help(
     help_response(topic, content)
 }
 
-pub(super) fn render_introspection(settings: McpSettings) -> McpResult {
+pub(super) fn render_introspection(
+    settings: McpSettings,
+    tool_router: &ToolRouter<DevdrivrMcpService>,
+) -> McpResult {
+    let tools = tool_router.list_all();
+    let mut groups = std::collections::BTreeMap::<&str, Vec<&str>>::new();
+    let mut folders = Vec::new();
+    for tool in &tools {
+        let name = tool.name.as_ref();
+        if name.starts_with("resource_folders_") {
+            folders.push(name);
+            continue;
+        }
+        let group = match name.split('_').next() {
+            Some("note" | "notes") => "notes",
+            Some("snippets") => "snippets",
+            Some("prompt") => "promptTemplates",
+            Some("api") => "apiRequests",
+            Some("trash") => "trash",
+            _ => "discovery",
+        };
+        groups.entry(group).or_default().push(name);
+    }
+    for group in ["notes", "snippets", "apiRequests"] {
+        groups
+            .entry(group)
+            .or_default()
+            .extend(folders.iter().copied());
+    }
     to_json_text(json!({
         "resources": {
             "notes": {
@@ -52,7 +80,8 @@ pub(super) fn render_introspection(settings: McpSettings) -> McpResult {
                 "updateRequired": ["id"],
                 "assetsInput": "Pass assets to notes_create, notes_update, or notes_upsert. Each ref matches an inline Markdown image destination.",
                 "folderInput": "Pass folderId or a slash-separated folder path. Writes may create missing segments with notes.create.",
-                "listFilters": ["query", "folderId", "folder", "tag", "externalKey", "includeContent", "limit", "cursor"],
+                "taskFilters": "Due date bounds are inclusive. overdue: true selects unfinished tasks due before today on the devdrivr computer.",
+                "listFilters": ["query", "folderId", "folder", "tag", "externalKey", "includeContent", "taskStatus", "taskPriority", "taskDueFrom", "taskDueThrough", "overdue", "limit", "cursor"],
                 "upsert": {
                     "maxItems": 100,
                     "requiredPerItem": ["externalKey"],
@@ -86,9 +115,11 @@ pub(super) fn render_introspection(settings: McpSettings) -> McpResult {
                     "folderId": "string (defaults to snippets-inbox; legacy folder is accepted)",
                     "folderPath": "string[] (computed from resource folder ancestry)",
                     "tags": "string[]",
+                    "favorite": "boolean",
                     "createdAt": "number (Unix milliseconds)",
                     "updatedAt": "number (Unix milliseconds)"
                 },
+                "listFilters": ["query", "favorite", "limit", "cursor"],
                 "searchableFields": ["title", "description", "fragments.name", "fragments.content", "fragments.language", "tags"],
                 "dateFields": ["createdAt", "updatedAt"],
                 "tags": true,
@@ -190,16 +221,10 @@ pub(super) fn render_introspection(settings: McpSettings) -> McpResult {
                     "createdAt": "number (Unix milliseconds)",
                     "updatedAt": "number (Unix milliseconds)"
                 },
-                "tools": ["resource_folders_list", "resource_folders_create", "resource_folders_update", "resource_folders_move", "resource_folders_trash", "resource_folders_restore", "resource_folders_permanent_delete", "resource_folders_empty_trash"]
+                "tools": folders
             }
         },
-        "tools": {
-            "discovery": ["help", "search", "multi_get", "introspect", "counts"],
-            "notes": ["notes_list", "notes_get", "notes_create", "notes_update", "notes_delete", "notes_upsert", "note_assets_upload", "note_assets_get", "note_assets_list", "note_assets_delete", "resource_folders_list", "resource_folders_create", "resource_folders_update", "resource_folders_move", "resource_folders_trash", "resource_folders_restore", "resource_folders_permanent_delete", "resource_folders_empty_trash"],
-            "snippets": ["snippets_list", "snippets_get", "snippets_create", "snippets_update", "snippets_delete", "resource_folders_list", "resource_folders_create", "resource_folders_update", "resource_folders_move", "resource_folders_trash", "resource_folders_restore", "resource_folders_permanent_delete", "resource_folders_empty_trash"],
-            "promptTemplates": ["prompt_templates_list", "prompt_templates_get", "prompt_templates_create", "prompt_templates_update", "prompt_templates_delete"],
-            "apiRequests": ["api_requests_list", "api_requests_get", "api_requests_create", "api_requests_update", "api_requests_delete", "resource_folders_list", "resource_folders_create", "resource_folders_update", "resource_folders_move", "resource_folders_trash", "resource_folders_restore", "resource_folders_permanent_delete", "resource_folders_empty_trash"],
-        },
+        "tools": groups,
         "permissions": {
             "notes": settings.permissions.notes,
             "snippets": settings.permissions.snippets,
@@ -290,6 +315,8 @@ fn permission_for_tool(name: &str) -> &'static str {
         }
         "note_assets_get" | "note_assets_list" => return "notes.read",
         "note_assets_delete" => return "notes.delete",
+        "search" | "multi_get" | "counts" | "trash_list" => return "resource-specific read",
+        "trash_restore" => return "resource-specific update",
         _ => {}
     }
     let resource = if name.starts_with("resource_folders_") {
@@ -347,7 +374,8 @@ fn tool_pitfall(name: &str) -> &'static str {
         "prompt_templates_delete" => "Built-in templates cannot be deleted. Update a built-in to create a user-owned copy.",
         "trash_list" => "Prompt templates are deleted outright and never appear in Trash.",
         "trash_restore" => "Restoring requires update permission. A live note holding the same externalKey prevents the restore.",
-        "notes_list" => "Pass includeContent: true for full Markdown. A folder path filter must already exist.",
+        "notes_list" => "Pass includeContent: true for full Markdown. Use overdue: true for unfinished tasks due before today on the devdrivr computer.",
+        "snippets_list" => "Pass favorite: true to list only favorites.",
         "notes_upsert" => "Use an exact inline image destination for each assets.ref and reuse externalKey on later syncs.",
         "note_assets_get" => "Pass the UUID after devdrivr-asset: in note Markdown to read the original image.",
         "note_assets_delete" => "A reference from either a live or trashed note prevents deletion.",
@@ -358,7 +386,8 @@ fn tool_pitfall(name: &str) -> &'static str {
             "This saves the request definition only; it does not execute the HTTP request."
         }
         "resource_folders_move" => "The parent must have the same kind and cannot be this folder or a descendant.",
-        "resource_folders_update" => "MCP intentionally does not provide resource folder deletion.",
+        "resource_folders_update" => "Use resource_folders_trash to move a folder and its contents to Trash.",
+        "resource_folders_permanent_delete" => "Only folders already in Trash can be permanently deleted.",
         _ => "Check required permissions and use IDs returned by search or list tools.",
     }
 }
@@ -670,6 +699,23 @@ mod tests {
         assert!(content.contains("`resource_folders_restore`"));
         assert!(content.contains("`resource_folders_permanent_delete`"));
         assert!(content.contains("`resource_folders_empty_trash`"));
+    }
+
+    #[test]
+    fn introspection_lists_every_registered_tool() {
+        let router = DevdrivrMcpService::tool_router();
+        let result = render_introspection(test_settings(), &router).unwrap();
+        let payload = result.structured_content.unwrap();
+        let names = payload["tools"]
+            .as_object()
+            .unwrap()
+            .values()
+            .flat_map(|group| group.as_array().unwrap())
+            .filter_map(Value::as_str)
+            .collect::<std::collections::BTreeSet<_>>();
+        let registered = router.list_all();
+        let expected = registered.iter().map(|tool| tool.name.as_ref()).collect();
+        assert_eq!(names, expected);
     }
 
     #[test]

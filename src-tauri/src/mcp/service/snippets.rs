@@ -1,17 +1,44 @@
 use super::*;
 
+fn tags_after_favorite_edit(tags: String, favorite: Option<bool>) -> String {
+    if favorite.is_some() {
+        if let Ok(mut parsed) = serde_json::from_str::<Vec<Value>>(&tags) {
+            parsed.retain(|tag| tag.as_str() != Some(LEGACY_FAVORITE_TAG));
+            return serde_json::to_string(&parsed).unwrap_or(tags);
+        }
+    }
+    tags
+}
+
 #[tool_router(router = snippets_router, vis = "pub(super)")]
 impl DevdrivrMcpService {
-    #[tool(description = "List devdrivr snippets. Returns JSON snippet records.", output_schema = list_page_schema("snippets"))]
-    pub(super) async fn snippets_list(&self, Parameters(args): Parameters<ListArgs>) -> McpResult {
+    #[tool(description = "List devdrivr snippets, optionally filtered by favorite status.", output_schema = list_page_schema("snippets"))]
+    pub(super) async fn snippets_list(
+        &self,
+        Parameters(args): Parameters<SnippetListArgs>,
+    ) -> McpResult {
         self.ensure_permission("snippets", "read").await?;
-        let page = PageRequest::parse(args.limit, args.cursor.as_deref())?;
+        let page = PageRequest::parse(args.page.limit, args.page.cursor.as_deref())?;
+        let mut filter = resource_filter(ResourceType::Snippets);
+        if let Some(favorite) = args.favorite {
+            // Older snippets can still carry the desktop's legacy favorite tag.
+            let favorite = i64::from(favorite);
+            filter.push_str(&format!(
+                " AND (favorite = 1 OR EXISTS (
+                    SELECT 1 FROM json_each(
+                        CASE WHEN json_valid(tags) THEN
+                            CASE WHEN json_type(tags) = 'array' THEN tags ELSE '[]' END
+                        ELSE '[]' END
+                    ) WHERE type = 'text' AND value = '{LEGACY_FAVORITE_TAG}'
+                )) = {favorite}"
+            ));
+        }
         let (total, rows) = self
             .page_rows::<SnippetRow>(
                 resource_table(ResourceType::Snippets),
-                &resource_filter(ResourceType::Snippets),
+                &filter,
                 resource_order(ResourceType::Snippets),
-                args.query.as_deref(),
+                args.page.query.as_deref(),
                 page,
             )
             .await?;
@@ -56,17 +83,17 @@ impl DevdrivrMcpService {
             Self::save_folder_in(&mut transaction, folder).await?;
         }
         sqlx::query(
-            "INSERT INTO snippets (id, title, content, language, description, tags, folder, folder_id, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
+            "INSERT INTO snippets (id, title, content, language, description, tags, folder, folder_id, favorite, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $10)",
         )
         .bind(&id)
         .bind(require_non_blank("title", &args.title)?)
         .bind(&primary.2)
         .bind(&primary.3)
         .bind(args.description.unwrap_or_default())
-        .bind(string_vec_to_db_json(args.tags))
+        .bind(tags_after_favorite_edit(string_vec_to_db_json(args.tags), args.favorite))
         .bind(folder)
         .bind(folder_id)
-        .bind(now)
+        .bind(i64::from(args.favorite.unwrap_or(false)))
         .bind(now)
         .execute(&mut *transaction)
         .await
@@ -105,6 +132,7 @@ impl DevdrivrMcpService {
             .tags
             .map(|tags| serde_json::to_string(&tags).unwrap_or_else(|_| "[]".to_string()))
             .unwrap_or_else(|| current.tags.clone());
+        let tags = tags_after_favorite_edit(tags, args.favorite);
         let replacement_fragments = args
             .fragments
             .map(|fragments| normalize_snippet_fragments(Some(fragments), None, None))
@@ -128,7 +156,7 @@ impl DevdrivrMcpService {
             Self::save_folder_in(&mut transaction, folder).await?;
         }
         let updated = sqlx::query(
-            "UPDATE snippets SET title=$2, content=$3, language=$4, description=$5, tags=$6, folder=$7, folder_id=$8, updated_at=$9 WHERE id=$1 AND deleted_at IS NULL AND ($10 IS NULL OR updated_at = $10)",
+            "UPDATE snippets SET title=$2, content=$3, language=$4, description=$5, tags=$6, folder=$7, folder_id=$8, updated_at=$9, favorite=COALESCE($11, favorite) WHERE id=$1 AND deleted_at IS NULL AND ($10 IS NULL OR updated_at = $10)",
         )
         .bind(&args.id)
         .bind(match args.title {
@@ -143,10 +171,12 @@ impl DevdrivrMcpService {
         .bind(folder_id)
         .bind(now)
         .bind(args.expected_updated_at)
+        .bind(args.favorite.map(i64::from))
         .execute(&mut *transaction)
         .await
         .map_err(db_error)?;
         if updated.rows_affected() == 0 {
+            transaction.rollback().await.map_err(db_error)?;
             return Err(self
                 .stale_write_failure(ResourceType::Snippets, &args.id, args.expected_updated_at)
                 .await);

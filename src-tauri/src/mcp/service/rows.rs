@@ -37,6 +37,7 @@ pub(super) struct SnippetRow {
     pub(super) language: String,
     pub(super) description: String,
     pub(super) tags: String,
+    pub(super) favorite: i64,
     pub(super) folder: String,
     pub(super) folder_id: Option<String>,
     pub(super) created_at: i64,
@@ -137,14 +138,23 @@ pub(super) fn note_to_json(row: NoteRow, folder_path: Vec<String>) -> Value {
     })
 }
 
+pub(super) const LEGACY_FAVORITE_TAG: &str = "⭐";
+
 pub(super) fn snippet_to_json(row: SnippetRow, folder_path: Vec<String>) -> Value {
+    let tags = parse_json(&row.tags, json!([]));
+    let favorite = row.favorite == 1
+        || tags.as_array().is_some_and(|tags| {
+            tags.iter()
+                .any(|tag| tag.as_str() == Some(LEGACY_FAVORITE_TAG))
+        });
     json!({
         "id": row.id,
         "title": row.title,
         "content": row.content,
         "language": row.language,
         "description": row.description,
-        "tags": parse_json(&row.tags, json!([])),
+        "tags": tags,
+        "favorite": favorite,
         "folder": row.folder,
         "folderId": row.folder_id,
         "folderPath": folder_path,

@@ -991,6 +991,7 @@ version = "0.1.124"
 dependencies = [
  "axum",
  "base64 0.22.1",
+ "futures-util",
  "pulldown-cmark",
  "rmcp",
  "serde",

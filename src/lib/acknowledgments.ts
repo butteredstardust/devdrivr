@@ -160,6 +160,12 @@ export const CARGO_DEPENDENCIES: readonly Attribution[] = [
     copyright: 'Alice Maz and Marshall Pierce',
   },
   {
+    name: 'futures-util',
+    version: '0.3.32',
+    license: 'MIT OR Apache-2.0',
+    copyright: 'Alex Crichton and The Tokio Authors',
+  },
+  {
     name: 'rmcp',
     version: '2.1.0',
     license: 'Apache-2.0',
