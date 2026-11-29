@@ -124,19 +124,22 @@ pub(super) fn tool_timed_out(name: &str) -> McpError {
 
 /// Report that a record moved under the caller.
 pub(super) fn version_conflict(resource: &str, id: &str, expected: i64, actual: i64) -> McpError {
+    let mut data = error_data(
+        "CONFLICT",
+        Some(resource),
+        None,
+        Some(id),
+        Some("expectedUpdatedAt"),
+        &[
+            "Read the record again and retry against its current `updatedAt`",
+            "Omit `expectedUpdatedAt` to write regardless of concurrent edits",
+        ],
+    );
+    data["expectedUpdatedAt"] = expected.into();
+    data["actualUpdatedAt"] = actual.into();
     McpError::invalid_request(
         format!("{resource} `{id}` was updated at {actual}, not at the expected {expected}"),
-        Some(error_data(
-            "CONFLICT",
-            Some(resource),
-            None,
-            Some(id),
-            Some("expectedUpdatedAt"),
-            &[
-                "Read the record again and retry against its current `updatedAt`",
-                "Omit `expectedUpdatedAt` to write regardless of concurrent edits",
-            ],
-        )),
+        Some(data),
     )
 }
 

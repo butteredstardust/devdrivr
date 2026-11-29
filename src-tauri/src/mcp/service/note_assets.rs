@@ -30,7 +30,7 @@ fn asset_error(field: &str, message: String) -> McpError {
 fn prepare_asset(
     directory: &Path,
     input: AssetInput,
-    default_key: Option<&str>,
+    note_image: Option<(&str, &str)>,
 ) -> Result<PreparedAsset, McpError> {
     let AssetInput { data, path, key } = input;
     if let Some(key) = &key {
@@ -64,8 +64,13 @@ fn prepare_asset(
             ))
         }
     };
-    PreparedAsset::new(directory, bytes, key.as_deref().or(default_key))
-        .map_err(|error| asset_error(field, error))
+    let asset = match (key.as_deref(), note_image) {
+        (None, Some((note_id, reference))) => {
+            PreparedAsset::for_note_image(bytes, note_id, reference)
+        }
+        (key, _) => PreparedAsset::new(directory, bytes, key),
+    };
+    asset.map_err(|error| asset_error(field, error))
 }
 
 fn asset_storage_error(error: String) -> McpError {
@@ -80,6 +85,12 @@ fn asset_storage_error(error: String) -> McpError {
             &["Check that devdrivr can read and write its note asset directory"],
         )),
     )
+}
+
+pub(super) struct NoteImageSync<'a> {
+    pub(super) note_id: &'a str,
+    pub(super) external_key: &'a str,
+    pub(super) previous_content: Option<&'a str>,
 }
 
 #[tool_router(router = note_assets_router, vis = "pub(super)")]
@@ -230,7 +241,7 @@ impl DevdrivrMcpService {
     pub(super) async fn attach_note_images(
         &self,
         assets: Option<Vec<NoteAssetInput>>,
-        external_key: Option<&str>,
+        sync: Option<NoteImageSync<'_>>,
         content: &mut String,
     ) -> Result<Option<AssetWrites>, McpError> {
         let Some(assets) = assets.filter(|assets| !assets.is_empty()) else {
@@ -241,7 +252,7 @@ impl DevdrivrMcpService {
         let mut writes = AssetWrites::new(directory.clone());
         write_note_images(
             &directory,
-            external_key,
+            sync,
             assets,
             content,
             &mut writes,
@@ -279,24 +290,50 @@ fn write_asset(
 
 fn write_note_images(
     directory: &Path,
-    external_key: Option<&str>,
+    sync: Option<NoteImageSync<'_>>,
     assets: Vec<NoteAssetInput>,
     content: &mut String,
     writes: &mut AssetWrites,
     allow_replacement: bool,
 ) -> Result<(), McpError> {
     let mut targets = inline_image_targets(content);
+    let previous_targets = sync
+        .as_ref()
+        .and_then(|sync| sync.previous_content)
+        .map(inline_image_targets)
+        .unwrap_or_default();
     let mut edits = Vec::new();
     for input in assets {
         let ranges = targets.remove(&input.reference).ok_or_else(|| invalid_argument(
             "assets.ref", format!("No unused inline Markdown image target matches '{}'", input.reference),
             &["Use each image target once in assets and match the destination in the note's Markdown exactly"],
         ))?;
-        let default_key = external_key.map(|key| format!("{key}#{}", input.reference));
-        let asset = prepare_asset(directory, input.asset, default_key.as_deref())?;
-        let url = asset_url(&asset.id);
+        let reference = input.reference.as_str();
+        let use_automatic_key = input.asset.key.is_none();
+        let asset = prepare_asset(
+            directory,
+            input.asset,
+            sync.as_ref().map(|sync| (sync.note_id, reference)),
+        )?;
+        let scoped_url = asset_url(&asset.id);
+        // Keep an identical legacy attachment in place. Its ID may be shared, so any changed
+        // bytes go into the note's own asset instead of overwriting the legacy file.
+        let legacy_url = sync
+            .as_ref()
+            .filter(|_| use_automatic_key && !previous_targets.contains_key(&scoped_url))
+            .and_then(|sync| {
+                let id = storage::asset_id_for_key(&format!("{}#{reference}", sync.external_key));
+                let url = asset_url(&id);
+                (previous_targets.contains_key(&url) && asset.matches_existing(directory, &id))
+                    .then_some(url)
+            });
+        let url = if let Some(url) = legacy_url {
+            url
+        } else {
+            write_asset(directory, writes, asset, allow_replacement)?;
+            scoped_url
+        };
         edits.extend(ranges.into_iter().map(|range| (range, url.clone())));
-        write_asset(directory, writes, asset, allow_replacement)?;
     }
     edits.sort_unstable_by_key(|(range, _)| std::cmp::Reverse(range.start));
     for (range, replacement) in edits {
