@@ -205,7 +205,11 @@ Assign each source guide a stable `externalKey` and send its Markdown and screen
 }
 ```
 
-For each asset, provide either standard base64 `data` or an absolute `path` on the machine running devdrivr. Use `data` when the screenshot is on the client's machine only. The asset's `ref` must exactly match an inline Markdown image destination in the note. Note writes preserve the image's alt text and optional title while replacing every matching destination with a `devdrivr-asset:<uuid>` URL. Reuse the same `externalKey` and refs on each run. Each item returns `created`, `updated`, `unchanged`, or `error`. A failing item leaves the other items eligible to commit. Supply `expectedUpdatedAt` from a previous read to protect an update from concurrent edits.
+For each asset, provide either standard base64 `data` or an absolute `path` on the machine running devdrivr. Use `data` when the screenshot is on the client's machine only. The asset's `ref` must exactly match an inline Markdown image destination in the note. Note writes preserve the image's alt text and optional title while replacing every matching destination with a `devdrivr-asset:<uuid>` URL. Reuse the same `externalKey` and refs on each run. Results follow the input order. Each item returns `created`, `updated`, `unchanged`, or `error`. An image-only change returns `updated` and advances `updatedAt`. Repeating an identical upsert leaves the version unchanged.
+
+A failed item includes a human-readable `error` string and an `errorDetails` object with a stable `code`, a `message`, and any field or retry information. The remaining items are still eligible to commit. Supply `expectedUpdatedAt` to protect against concurrent edits. On a `CONFLICT`, read the note again before retrying the failed item.
+
+Automatic image keys belong to the note and image reference. If an older note uses a legacy image URL, an identical upload keeps the link. Changed bytes go into the note's own asset so other notes using that legacy URL keep their original image. An explicit asset `key` can still share an image across notes.
 
 Use `notes_list({ "externalKey": "training/getting-started" })` to find the live note and its timestamp. External keys are unique among live notes and capped at 512 characters. Pass an empty `externalKey` to `notes_update` to clear it. Restoring a trashed note fails with a conflict if a live note now holds its key.
 

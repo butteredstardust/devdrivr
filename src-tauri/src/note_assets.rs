@@ -14,6 +14,7 @@ pub(crate) const MAX_ASSET_BYTES: usize = 10 * 1024 * 1024;
 const EXTENSIONS: [&str; 4] = ["png", "jpg", "gif", "webp"];
 // Stable namespace for MCP asset keys. Changing it would change existing asset URLs.
 const ASSET_KEY_NAMESPACE: Uuid = Uuid::from_u128(0xf6ec624b_49ad_4fa5_8dfc_3709e8054de7);
+const NOTE_IMAGE_NAMESPACE: Uuid = Uuid::from_u128(0x5a4ba445_bae3_4f19_9607_995945c19036);
 const MAX_RESTORE_ASSETS: usize = 500;
 const MAX_RESTORE_BYTES: usize = 100 * 1024 * 1024;
 
@@ -218,10 +219,34 @@ impl PreparedAsset {
     pub(crate) fn new(directory: &Path, bytes: Vec<u8>, key: Option<&str>) -> Result<Self, String> {
         let format = validate_bytes(&bytes)?;
         let id = match key {
-            Some(key) => Uuid::new_v5(&ASSET_KEY_NAMESPACE, key.as_bytes()).to_string(),
+            Some(key) => asset_id_for_key(key),
             None => unique_asset_id(directory)?,
         };
         Ok(Self { id, bytes, format })
+    }
+
+    pub(crate) fn for_note_image(
+        bytes: Vec<u8>,
+        note_id: &str,
+        reference: &str,
+    ) -> Result<Self, String> {
+        let format = validate_bytes(&bytes)?;
+        // Length-prefix the first field so separators in either value cannot alias another pair.
+        let identity = format!("{}:{note_id}{reference}", note_id.len());
+        let id = Uuid::new_v5(&NOTE_IMAGE_NAMESPACE, identity.as_bytes()).to_string();
+        Ok(Self { id, bytes, format })
+    }
+
+    pub(crate) fn matches_existing(&self, directory: &Path, id: &str) -> bool {
+        EXTENSIONS
+            .iter()
+            .map(|extension| directory.join(format!("{id}.{extension}")))
+            .find(|path| path.is_file())
+            .is_some_and(|path| {
+                path.extension()
+                    .is_some_and(|extension| extension == self.format.extension)
+                    && has_same_bytes(&path, &self.bytes)
+            })
     }
 
     pub(crate) fn would_replace(&self, directory: &Path) -> bool {
@@ -231,6 +256,10 @@ impl PreparedAsset {
                 && (*extension != self.format.extension || !has_same_bytes(&path, &self.bytes))
         })
     }
+}
+
+pub(crate) fn asset_id_for_key(key: &str) -> String {
+    Uuid::new_v5(&ASSET_KEY_NAMESPACE, key.as_bytes()).to_string()
 }
 
 fn has_same_bytes(path: &Path, expected: &[u8]) -> bool {
@@ -258,6 +287,7 @@ pub(crate) fn read_local_image(path: &Path) -> Result<Vec<u8>, String> {
 pub(crate) struct AssetWrites {
     directory: PathBuf,
     backups: HashMap<String, Vec<(PathBuf, PathBuf)>>,
+    restored_originals: HashSet<String>,
     committed: bool,
 }
 
@@ -266,6 +296,7 @@ impl AssetWrites {
         Self {
             directory,
             backups: HashMap::new(),
+            restored_originals: HashSet::new(),
             committed: false,
         }
     }
@@ -281,7 +312,17 @@ impl AssetWrites {
         if existing.as_slice() == [path.clone()] && has_same_bytes(&path, &asset.bytes) {
             return Ok((to_asset(&asset.id, path, asset.format)?, replaced));
         }
-        if !self.backups.contains_key(&asset.id) {
+        if let Some(backups) = self.backups.get(&asset.id) {
+            // Several Markdown references can share a key. Compare against the original file
+            // when a later reference rewrites the first one's bytes within the same item.
+            if matches!(backups.as_slice(), [(original, backup)]
+                if *original == path && has_same_bytes(backup, &asset.bytes))
+            {
+                self.restored_originals.insert(asset.id.clone());
+            } else {
+                self.restored_originals.remove(&asset.id);
+            }
+        } else {
             let mut backups = Vec::new();
             for original in &existing {
                 let backup = self.directory.join(format!(".{}.bak", Uuid::new_v4()));
@@ -302,6 +343,10 @@ impl AssetWrites {
                 .map_err(|error| format!("Unable to remove previous note asset format: {error}"))?;
         }
         Ok((to_asset(&asset.id, path, asset.format)?, replaced))
+    }
+
+    pub(crate) fn has_changes(&self) -> bool {
+        self.backups.len() != self.restored_originals.len()
     }
 
     pub(crate) fn commit(mut self) {

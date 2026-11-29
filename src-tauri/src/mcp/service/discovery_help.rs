@@ -86,6 +86,7 @@ pub(super) fn render_introspection(
                     "maxItems": 100,
                     "requiredPerItem": ["externalKey"],
                     "statuses": ["created", "updated", "unchanged", "error"],
+                    "errorDetails": "Per-item code, message, RPC code, and available retry or validation details.",
                     "optionalPerItem": ["title", "content", "color", "pinned", "tags", "folderId", "folder", "assets", "expectedUpdatedAt"],
                     "permissions": { "created": "notes.create", "updated": "notes.update", "unchanged": "notes.update" }
                 },

@@ -1,11 +1,11 @@
-use super::*;
+use super::{note_assets::NoteImageSync, *};
 
 const MAX_UPSERT_ITEMS: usize = 100;
 
 #[tool_router(router = notes_upsert_router, vis = "pub(super)")]
 impl DevdrivrMcpService {
     #[tool(
-        description = "Create or update notes by externalKey and return a result per item. Assets replace matching inline Markdown image destinations. Notes render CommonMark with GFM tables, strikethrough, autolinks and task lists. Raw HTML is discarded and rendered output is sanitized. Use italic text below an image for captions. Use devdrivr-asset:<uuid> for managed images. Limits: 1 MiB Markdown content, 10 MiB per image and 100 items per upsert batch."
+        description = "Create or update notes by externalKey and return a result per item, with structured errorDetails on failures. Assets replace matching inline Markdown image destinations. Notes render CommonMark with GFM tables, strikethrough, autolinks and task lists. Raw HTML is discarded and rendered output is sanitized. Use italic text below an image for captions. Use devdrivr-asset:<uuid> for managed images. Limits: 1 MiB Markdown content, 10 MiB per image and 100 items per upsert batch."
     )]
     pub(super) async fn notes_upsert(
         &self,
@@ -36,9 +36,7 @@ impl DevdrivrMcpService {
             }.await;
             results.push(match result {
                 Ok(result) => result,
-                Err(error) => json!({
-                    "externalKey": external_key, "status": "error", "error": upsert_error_message(error),
-                }),
+                Err(error) => upsert_error_result(external_key, error),
             });
         }
         to_json_text(json!({ "results": results }))
@@ -126,19 +124,31 @@ impl DevdrivrMcpService {
             .or_else(|| current.as_ref().map(|row| row.content.clone()))
             .unwrap_or_default();
 
+        let id = current
+            .as_ref()
+            .map_or_else(|| Uuid::new_v4().to_string(), |row| row.id.clone());
+        let sync = NoteImageSync {
+            note_id: &id,
+            external_key: &item.external_key,
+            previous_content: current.as_ref().map(|row| row.content.as_str()),
+        };
         let asset_writes = self
-            .attach_note_images(item.assets, Some(&item.external_key), &mut content)
+            .attach_note_images(item.assets, Some(sync), &mut content)
             .await?;
+        let images_changed = asset_writes
+            .as_ref()
+            .is_some_and(|writes| writes.has_changes());
 
-        let (id, updated_at, status) = if let Some(row) = current {
-            if title == row.title
+        let (updated_at, status) = if let Some(row) = current {
+            if !images_changed
+                && title == row.title
                 && content == row.content
                 && color == row.color
                 && pinned == row.pinned
                 && tags == row.tags
                 && folder_id == row.folder_id
             {
-                (row.id, row.updated_at, "unchanged")
+                (row.updated_at, "unchanged")
             } else {
                 let updated_at = now_ms().max(row.updated_at + 1);
                 sqlx::query(
@@ -146,17 +156,16 @@ impl DevdrivrMcpService {
                 ).bind(&row.id).bind(title).bind(&content).bind(color).bind(pinned)
                     .bind(tags).bind(folder_id).bind(updated_at)
                     .execute(&mut *transaction).await.map_err(db_error)?;
-                (row.id, updated_at, "updated")
+                (updated_at, "updated")
             }
         } else {
-            let id = Uuid::new_v4().to_string();
             let now = now_ms();
             sqlx::query(
                 "INSERT INTO notes (id, title, content, color, pinned, popped_out, tags, folder_id, created_at, updated_at, external_key) VALUES ($1, $2, $3, $4, $5, 0, $6, $7, $8, $8, $9)",
             ).bind(&id).bind(title).bind(&content).bind(color).bind(pinned)
                 .bind(tags).bind(folder_id).bind(now).bind(&item.external_key)
                 .execute(&mut *transaction).await.map_err(|error| note_key_write_error(error, Some(&item.external_key)))?;
-            (id, now, "created")
+            (now, "created")
         };
         if status != "unchanged" {
             Self::replace_note_links(&mut transaction, &id, &content).await?;
@@ -175,17 +184,25 @@ impl DevdrivrMcpService {
     }
 }
 
-fn upsert_error_message(error: McpError) -> String {
-    let mut message = error.message.into_owned();
-    if let Some(hints) = error
+fn upsert_error_result(external_key: Option<String>, error: McpError) -> Value {
+    let mut details = error
         .data
-        .as_ref()
-        .and_then(|data| data["suggestions"].as_array())
-    {
+        .and_then(|data| data.as_object().cloned())
+        .unwrap_or_default();
+    let mut message = error.message.to_string();
+    if let Some(hints) = details.get("suggestions").and_then(Value::as_array) {
         for hint in hints.iter().filter_map(Value::as_str) {
             message.push_str(". ");
             message.push_str(hint);
         }
     }
-    message
+    details.entry("code").or_insert_with(|| json!("TOOL_ERROR"));
+    details.insert("message".into(), json!(error.message));
+    details.insert("rpcCode".into(), json!(error.code.0));
+    json!({
+        "externalKey": external_key,
+        "status": "error",
+        "error": message,
+        "errorDetails": details,
+    })
 }

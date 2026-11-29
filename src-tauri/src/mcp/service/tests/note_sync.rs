@@ -423,7 +423,10 @@ async fn upsert_is_idempotent_and_rewrites_only_inline_image_destinations() {
     ])).await;
     assert_eq!(updated[0]["status"], "error");
     assert!(updated[0]["error"].as_str().unwrap().contains("unused.png"));
+    assert_eq!(updated[0]["errorDetails"]["code"], "INVALID_ARGUMENT");
+    assert_eq!(updated[0]["errorDetails"]["argument"], "assets.ref");
     assert_eq!(updated[1]["status"], "error");
+    assert_eq!(updated[1]["errorDetails"]["argument"], "items");
     assert_eq!(updated[2]["status"], "updated", "{updated}");
     assert_eq!(updated[2]["id"], *id);
     assert!(updated[2]["updatedAt"].as_i64().unwrap() > created[0]["updatedAt"].as_i64().unwrap());
@@ -431,6 +434,17 @@ async fn upsert_is_idempotent_and_rewrites_only_inline_image_destinations() {
         .as_str()
         .unwrap()
         .contains("not at the expected"));
+    assert_eq!(updated[3]["errorDetails"]["code"], "CONFLICT");
+    assert_eq!(
+        updated[3]["errorDetails"]["expectedUpdatedAt"],
+        created[0]["updatedAt"]
+    );
+    assert_eq!(
+        updated[3]["errorDetails"]["actualUpdatedAt"],
+        updated[2]["updatedAt"]
+    );
+    assert!(updated[3]["errorDetails"]["suggestions"].is_array());
+    assert!(updated[3]["errorDetails"]["rpcCode"].is_i64());
     let failed_folder =
         sqlx::query_scalar::<_, i64>("SELECT count(*) FROM resource_folders WHERE name = 'Failed'")
             .fetch_one(&service.pool)
@@ -457,21 +471,179 @@ async fn upsert_is_idempotent_and_rewrites_only_inline_image_destinations() {
     assert_eq!(linked, "other");
 }
 
+async fn sync_note(service: &DevdrivrMcpService, result: &Value) -> Value {
+    result_json(
+        &service
+            .notes_get(args(json!({"id": result["id"]})))
+            .await
+            .unwrap(),
+    )
+}
+
+fn sync_item(external_key: &str, reference: &str, bytes: &[u8]) -> Value {
+    json!({
+        "externalKey": external_key,
+        "content": format!("![image]({reference})"),
+        "assets": [{"ref": reference, "data": STANDARD.encode(bytes)}]
+    })
+}
+
+fn single_asset_id(note: &Value) -> &str {
+    note["content"]
+        .as_str()
+        .unwrap()
+        .strip_prefix("![image](devdrivr-asset:")
+        .unwrap()
+        .strip_suffix(')')
+        .unwrap()
+}
+
+#[tokio::test]
+async fn image_only_upsert_advances_version_and_identical_retry_is_unchanged() {
+    let mut service = service().await;
+    let files = Files::new();
+    service.test_asset_directory = Some(files.0.clone());
+    let first = upsert(&service, json!([sync_item("guide", "screen.png", PNG)])).await;
+    let original = sync_note(&service, &first[0]).await;
+    let mut replacement = sync_item("guide", "screen.png", GIF);
+    replacement["expectedUpdatedAt"] = first[0]["updatedAt"].clone();
+
+    let updated = upsert(&service, json!([replacement.clone()])).await;
+    assert_eq!(updated[0]["status"], "updated");
+    assert!(updated[0]["updatedAt"].as_i64() > first[0]["updatedAt"].as_i64());
+    let current = sync_note(&service, &updated[0]).await;
+    assert_eq!(current["content"], original["content"]);
+    let id = single_asset_id(&current);
+    assert_eq!(fs::read(files.0.join(format!("{id}.gif"))).unwrap(), GIF);
+    assert!(!files.0.join(format!("{id}.png")).exists());
+
+    let stale = upsert(&service, json!([replacement.clone()])).await;
+    assert_eq!(stale[0]["errorDetails"]["code"], "CONFLICT");
+    replacement["expectedUpdatedAt"] = updated[0]["updatedAt"].clone();
+    let retried = upsert(&service, json!([replacement])).await;
+    assert_eq!(retried[0]["status"], "unchanged");
+    assert_eq!(retried[0]["updatedAt"], updated[0]["updatedAt"]);
+}
+
+#[tokio::test]
+async fn retry_with_a_shared_explicit_key_compares_the_final_image_bytes() {
+    let mut service = service().await;
+    let files = Files::new();
+    service.test_asset_directory = Some(files.0.clone());
+    let input = json!([{
+        "externalKey": "guide",
+        "content": "![first](first.png) ![second](second.png)",
+        "assets": [
+            {"ref": "first.png", "key": "shared", "data": STANDARD.encode(PNG)},
+            {"ref": "second.png", "key": "shared", "data": STANDARD.encode(GIF)},
+        ]
+    }]);
+    let first = upsert(&service, input.clone()).await;
+    assert_eq!(first[0]["status"], "created");
+    let retry = upsert(&service, input).await;
+    assert_eq!(retry[0]["status"], "unchanged");
+    assert_eq!(retry[0]["updatedAt"], first[0]["updatedAt"]);
+}
+
+#[tokio::test]
+async fn automatic_image_identity_isolated_from_other_notes_and_explicit_keys() {
+    let mut service = service().await;
+    let files = Files::new();
+    service.test_asset_directory = Some(files.0.clone());
+    let explicit = upload(
+        &service,
+        json!({"key": "a#b#c.png", "data": STANDARD.encode(PNG)}),
+    )
+    .await;
+    let results = upsert(
+        &service,
+        json!([
+            sync_item("a#b", "c.png", PNG),
+            sync_item("a", "b#c.png", GIF),
+        ]),
+    )
+    .await;
+    let first = sync_note(&service, &results[0]).await;
+    let second = sync_note(&service, &results[1]).await;
+    assert_ne!(single_asset_id(&first), single_asset_id(&second));
+    assert_ne!(
+        single_asset_id(&first),
+        explicit["assetId"].as_str().unwrap()
+    );
+    assert_ne!(
+        single_asset_id(&second),
+        explicit["assetId"].as_str().unwrap()
+    );
+
+    service
+        .notes_delete(args(json!({"id": first["id"]})))
+        .await
+        .unwrap();
+    let created = upsert(&service, json!([sync_item("a#b", "c.png", GIF)])).await;
+    let recreated = sync_note(&service, &created[0]).await;
+    assert_ne!(single_asset_id(&recreated), single_asset_id(&first));
+    assert_eq!(
+        fs::read(files.0.join(format!("{}.png", single_asset_id(&first)))).unwrap(),
+        PNG
+    );
+}
+
+#[tokio::test]
+async fn legacy_shared_images_keep_their_link_until_their_bytes_change() {
+    let mut service = service().await;
+    let files = Files::new();
+    service.test_asset_directory = Some(files.0.clone());
+    let legacy = upload(
+        &service,
+        json!({"key": "guide#screen.png", "data": STANDARD.encode(PNG)}),
+    )
+    .await;
+    let content = format!("![image]({})", legacy["url"].as_str().unwrap());
+    let created = service
+        .notes_create(args(json!({
+            "externalKey": "guide", "content": content
+        })))
+        .await
+        .unwrap();
+    let original = result_json(&created);
+    let sharer = result_json(
+        &service
+            .notes_create(args(json!({"content": content})))
+            .await
+            .unwrap(),
+    );
+
+    let same = upsert(&service, json!([sync_item("guide", "screen.png", PNG)])).await;
+    assert_eq!(same[0]["status"], "unchanged");
+    assert_eq!(same[0]["updatedAt"], original["record"]["updatedAt"]);
+
+    let updated = upsert(&service, json!([sync_item("guide", "screen.png", GIF)])).await;
+    assert_eq!(updated[0]["status"], "updated");
+    let updated = sync_note(&service, &updated[0]).await;
+    assert_ne!(
+        single_asset_id(&updated),
+        legacy["assetId"].as_str().unwrap()
+    );
+    assert_eq!(sync_note(&service, &sharer).await["content"], content);
+    let legacy_id = legacy["assetId"].as_str().unwrap();
+    assert_eq!(
+        fs::read(files.0.join(format!("{legacy_id}.png"))).unwrap(),
+        PNG
+    );
+}
+
 #[tokio::test]
 async fn a_failed_upsert_restores_replaced_files() {
     let mut service = service().await;
     let files = Files::new();
     service.test_asset_directory = Some(files.0.clone());
-    let existing = upload(
-        &service,
-        json!({"key": "guide#first.png", "data": STANDARD.encode(PNG)}),
-    )
-    .await;
+    let created = upsert(&service, json!([sync_item("guide", "first.png", PNG)])).await;
+    let before = sync_note(&service, &created[0]).await;
     let result = upsert(
         &service,
         json!([{
             "externalKey": "guide",
-            "content": "![first](first.png) ![second](second.png)",
+            "content": "![image](first.png) ![second](second.png)",
             "assets": [
                 {"ref": "first.png", "data": STANDARD.encode(GIF)},
                 {"ref": "second.png", "data": "bad!"},
@@ -480,10 +652,11 @@ async fn a_failed_upsert_restores_replaced_files() {
     )
     .await;
     assert_eq!(result[0]["status"], "error");
-    let id = existing["assetId"].as_str().unwrap();
+    let id = single_asset_id(&before);
     assert_eq!(fs::read(files.0.join(format!("{id}.png"))).unwrap(), PNG);
     assert!(!files.0.join(format!("{id}.gif")).exists());
     assert_eq!(fs::read_dir(&files.0).unwrap().count(), 1);
+    assert_eq!(sync_note(&service, &created[0]).await, before);
 }
 
 #[tokio::test]
