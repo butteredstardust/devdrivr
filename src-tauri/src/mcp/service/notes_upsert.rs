@@ -1,10 +1,4 @@
-use super::{
-    note_assets::{asset_storage_error, prepare_asset},
-    *,
-};
-use crate::note_assets::AssetWrites;
-use pulldown_cmark::{Event, LinkType, Options, Parser, Tag, TagEnd};
-use std::{collections::HashMap, ops::Range, path::Path};
+use super::*;
 
 const MAX_UPSERT_ITEMS: usize = 100;
 
@@ -132,19 +126,9 @@ impl DevdrivrMcpService {
             .or_else(|| current.as_ref().map(|row| row.content.clone()))
             .unwrap_or_default();
 
-        let mut asset_writes = None;
-        if let Some(assets) = item.assets.filter(|assets| !assets.is_empty()) {
-            let directory = self.asset_dir()?;
-            let mut writes = AssetWrites::new(directory.clone());
-            write_note_images(
-                &directory,
-                &item.external_key,
-                assets,
-                &mut content,
-                &mut writes,
-            )?;
-            asset_writes = Some(writes);
-        }
+        let asset_writes = self
+            .attach_note_images(item.assets, Some(&item.external_key), &mut content)
+            .await?;
 
         let (id, updated_at, status) = if let Some(row) = current {
             if title == row.title
@@ -204,104 +188,4 @@ fn upsert_error_message(error: McpError) -> String {
         }
     }
     message
-}
-
-fn write_note_images(
-    directory: &Path,
-    external_key: &str,
-    assets: Vec<NoteAssetInput>,
-    content: &mut String,
-    writes: &mut AssetWrites,
-) -> Result<(), McpError> {
-    let mut targets = inline_image_targets(content);
-    let mut edits = Vec::new();
-    for input in assets {
-        let ranges = targets.remove(&input.reference).ok_or_else(|| invalid_argument(
-            "assets.ref", format!("No unused inline Markdown image target matches '{}'", input.reference),
-            &["Use each image target once in assets and match the destination in the note's Markdown exactly"],
-        ))?;
-        let default_key = format!("{external_key}#{}", input.reference);
-        let asset = prepare_asset(directory, input.asset, Some(&default_key))?;
-        let url = super::note_assets::asset_url(&asset.id);
-        edits.extend(ranges.into_iter().map(|range| (range, url.clone())));
-        writes.write(asset).map_err(asset_storage_error)?;
-    }
-    edits.sort_unstable_by_key(|(range, _)| std::cmp::Reverse(range.start));
-    for (range, replacement) in edits {
-        content.replace_range(range, &replacement);
-    }
-    if content.len() > MAX_TEXT_FIELD_BYTES {
-        return Err(resource_limit(
-            "Rewritten Markdown exceeds the 1 MiB content limit",
-            &["Shorten the note or split it across several notes"],
-        ));
-    }
-    Ok(())
-}
-
-/// The parser identifies inline image nodes, so links, escaped syntax and code are left alone.
-fn inline_image_targets(content: &str) -> HashMap<String, Vec<Range<usize>>> {
-    let options =
-        Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
-    let mut images = Vec::new();
-    let mut targets = HashMap::<_, Vec<_>>::new();
-    for (event, range) in Parser::new_ext(content, options).into_offset_iter() {
-        match event {
-            Event::Start(Tag::Image {
-                link_type,
-                dest_url,
-                ..
-            }) => {
-                images.push((link_type, dest_url, range.start + 2));
-            }
-            Event::End(TagEnd::Image) => {
-                if let Some((LinkType::Inline, destination, alt_end)) = images.pop() {
-                    if let Some(target) = image_target_range(content, alt_end..range.end) {
-                        targets
-                            .entry(destination.into_string())
-                            .or_default()
-                            .push(target);
-                    }
-                }
-                if let Some((_, _, alt_end)) = images.last_mut() {
-                    *alt_end = (*alt_end).max(range.end);
-                }
-            }
-            _ => {
-                if let Some((_, _, alt_end)) = images.last_mut() {
-                    *alt_end = (*alt_end).max(range.end);
-                }
-            }
-        }
-    }
-    targets
-}
-
-fn image_target_range(content: &str, range: Range<usize>) -> Option<Range<usize>> {
-    let tail = content.get(range.clone())?;
-    let after_open = tail.find("](")? + 2;
-    let destination = tail[after_open..].trim_start_matches(|c: char| c.is_ascii_whitespace());
-    let start = range.end - destination.len();
-    let angle = destination.starts_with('<');
-    let offset = usize::from(angle);
-    let mut escaped = false;
-    let mut nested = 0;
-    for (index, byte) in destination.bytes().enumerate().skip(offset) {
-        if escaped {
-            escaped = false;
-            if byte.is_ascii_punctuation() {
-                continue;
-            }
-        }
-        match byte {
-            b'\\' => escaped = true,
-            b'>' if angle => return Some(start + 1..start + index),
-            b'(' if !angle => nested += 1,
-            b')' if !angle && nested == 0 => return Some(start..start + index),
-            b')' if !angle => nested -= 1,
-            byte if !angle && byte.is_ascii_whitespace() => return Some(start..start + index),
-            _ => {}
-        }
-    }
-    None
 }

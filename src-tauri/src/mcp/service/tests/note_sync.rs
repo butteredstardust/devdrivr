@@ -1,5 +1,6 @@
 use super::*;
 use base64::{engine::general_purpose::STANDARD, Engine};
+use rmcp::{model::CallToolRequestParams, ServiceExt};
 use std::{fs, path::PathBuf};
 
 struct Files(PathBuf);
@@ -49,6 +50,226 @@ async fn upsert(service: &DevdrivrMcpService, items: Value) -> Value {
             .unwrap(),
     )["results"]
         .clone()
+}
+
+#[tokio::test]
+async fn creates_updates_and_reads_note_images_through_mcp() {
+    let files = Files::new();
+    let mut service = service().await;
+    service.test_asset_directory = Some(files.0.clone());
+    let (server_io, client_io) = tokio::io::duplex(4096);
+    let (server, client) = tokio::join!(service.clone().serve(server_io), ().serve(client_io));
+    let server = server.unwrap();
+    let client = client.unwrap();
+    let call = |name: &'static str, arguments: Value| {
+        client.call_tool(
+            CallToolRequestParams::new(name).with_arguments(arguments.as_object().unwrap().clone()),
+        )
+    };
+
+    let tools = client.list_all_tools().await.unwrap();
+    assert!(tools.iter().any(|tool| tool.name == "note_assets_get"));
+
+    // A file imported by the desktop uses the same storage with a randomly assigned ID.
+    let desktop_id = Uuid::new_v4().to_string();
+    fs::write(files.0.join(format!("{desktop_id}.png")), PNG).unwrap();
+    let image = call("note_assets_get", json!({"id": desktop_id}))
+        .await
+        .unwrap();
+    assert_eq!(image.content[0].as_image().unwrap().mime_type, "image/png");
+    assert_eq!(
+        STANDARD
+            .decode(&image.content[0].as_image().unwrap().data)
+            .unwrap(),
+        PNG
+    );
+
+    // Go beyond the ordinary 1 MiB argument limit to exercise the asset budget on the router.
+    let mut large_gif = GIF.to_vec();
+    large_gif.resize(crate::note_assets::MAX_ASSET_BYTES, 0);
+    let created = result_json(
+        &call(
+            "notes_create",
+            json!({
+                "content": "![Screen](screen.gif \"Overview\")",
+                "assets": [{"ref": "screen.gif", "data": STANDARD.encode(&large_gif)}]
+            }),
+        )
+        .await
+        .unwrap(),
+    );
+    let content = created["record"]["content"].as_str().unwrap();
+    let image_id = content
+        .strip_prefix("![Screen](devdrivr-asset:")
+        .and_then(|value| value.strip_suffix(" \"Overview\")"))
+        .unwrap();
+    let image = call("note_assets_get", json!({"id": image_id}))
+        .await
+        .unwrap();
+    let image = image.content[0].as_image().unwrap();
+    assert_eq!(image.mime_type, "image/gif");
+    assert_eq!(STANDARD.decode(&image.data).unwrap(), large_gif);
+
+    let updated = result_json(
+        &call(
+            "notes_update",
+            json!({
+                "id": created["id"],
+                "expectedUpdatedAt": created["record"]["updatedAt"],
+                "content": "![Updated](updated.png)",
+                "assets": [{"ref": "updated.png", "data": STANDARD.encode(PNG)}]
+            }),
+        )
+        .await
+        .unwrap(),
+    );
+    assert!(updated["record"]["content"]
+        .as_str()
+        .unwrap()
+        .starts_with("![Updated](devdrivr-asset:"));
+
+    client.cancel().await.unwrap();
+    server.waiting().await.unwrap();
+}
+
+#[tokio::test]
+async fn image_read_enforces_permission_valid_ids_and_size() {
+    let files = Files::new();
+    let mut service = service().await;
+    service.test_asset_directory = Some(files.0.clone());
+    let id = Uuid::new_v4().to_string();
+    let get = |id: &str| service.note_assets_get(args(json!({"id": id})));
+
+    assert_eq!(
+        get("../screen.png").await.unwrap_err().data.unwrap()["code"],
+        "INVALID_ARGUMENT"
+    );
+    assert_eq!(
+        get(&id).await.unwrap_err().data.unwrap()["code"],
+        "RESOURCE_NOT_FOUND"
+    );
+
+    let mut oversized = PNG.to_vec();
+    oversized.resize(crate::note_assets::MAX_ASSET_BYTES + 1, 0);
+    fs::write(files.0.join(format!("{id}.png")), oversized).unwrap();
+    assert_eq!(
+        get(&id).await.unwrap_err().data.unwrap()["code"],
+        "ASSET_STORAGE_ERROR"
+    );
+
+    service.settings.write().await.permissions.notes.read = false;
+    let denied = get(&id).await.unwrap_err().data.unwrap();
+    assert_eq!(denied["code"], "PERMISSION_DENIED");
+    assert_eq!(denied["action"], "read");
+}
+
+#[tokio::test]
+async fn image_read_waits_for_pending_mcp_replacement() {
+    use crate::note_assets::{AssetWrites, PreparedAsset};
+
+    let files = Files::new();
+    let mut service = service().await;
+    service.test_asset_directory = Some(files.0.clone());
+    let uploaded = upload(
+        &service,
+        json!({"data": STANDARD.encode(PNG), "key": "screen"}),
+    )
+    .await;
+    let transaction = service.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+    let mut writes = AssetWrites::new(files.0.clone());
+    writes
+        .write(PreparedAsset::new(&files.0, GIF.to_vec(), Some("screen")).unwrap())
+        .unwrap();
+
+    let read = service.note_assets_get(args(json!({"id": uploaded["assetId"]})));
+    tokio::pin!(read);
+    assert!(tokio::time::timeout(Duration::from_millis(25), &mut read)
+        .await
+        .is_err());
+
+    drop(writes);
+    transaction.rollback().await.unwrap();
+    let image = read.await.unwrap();
+    assert_eq!(image.content[0].as_image().unwrap().mime_type, "image/png");
+}
+
+#[tokio::test]
+async fn create_only_clients_can_retry_but_cannot_overwrite_keyed_images() {
+    let files = Files::new();
+    let mut service = service().await;
+    service.test_asset_directory = Some(files.0.clone());
+    service.settings.write().await.permissions.notes.update = false;
+    let original = json!({"key": "shared", "data": STANDARD.encode(PNG)});
+    let uploaded = upload(&service, original.clone()).await;
+    assert_eq!(
+        upload(&service, original).await["assetId"],
+        uploaded["assetId"]
+    );
+    let attempted = json!({"key": "shared", "data": STANDARD.encode(GIF)});
+    let denied = service
+        .note_assets_upload(args(attempted.clone()))
+        .await
+        .unwrap_err()
+        .data
+        .unwrap();
+    assert_eq!(denied["action"], "update");
+
+    let mut asset = attempted;
+    asset["ref"] = json!("screen.gif");
+    let create = service.notes_create(args(
+        json!({"content": "![Screen](screen.gif)", "assets": [asset.clone()]}),
+    ));
+    assert_eq!(create.await.unwrap_err().data.unwrap()["action"], "update");
+    let result = upsert(
+        &service,
+        json!([{
+            "externalKey": "new-note",
+            "content": "![Screen](screen.gif)",
+            "assets": [asset]
+        }]),
+    )
+    .await;
+    assert_eq!(result[0]["status"], "error");
+    assert!(result[0]["error"]
+        .as_str()
+        .unwrap()
+        .contains("notes.update"));
+    assert_eq!(
+        fs::read(
+            files
+                .0
+                .join(format!("{}.png", uploaded["assetId"].as_str().unwrap()))
+        )
+        .unwrap(),
+        PNG
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM notes")
+            .fetch_one(&service.pool)
+            .await
+            .unwrap(),
+        0
+    );
+}
+
+#[tokio::test]
+async fn failed_note_create_rolls_back_imported_assets() {
+    let files = Files::new();
+    let mut service = service().await;
+    service.test_asset_directory = Some(files.0.clone());
+    service
+        .notes_create(args(json!({"externalKey": "already-used"})))
+        .await
+        .unwrap();
+    let result = service
+        .notes_create(args(json!({
+            "externalKey": "already-used",
+            "content": "![Screen](screen.png)",
+            "assets": [{"ref": "screen.png", "data": STANDARD.encode(PNG)}]
+        })))
+        .await;
+    assert!(result.is_err());
+    assert_eq!(fs::read_dir(&files.0).unwrap().count(), 0);
 }
 
 #[tokio::test]

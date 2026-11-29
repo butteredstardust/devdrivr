@@ -141,6 +141,7 @@ fn error_data(
 fn resource_display_name(resource: &str) -> &str {
     match resource {
         "notes" => "note",
+        "noteAssets" => "note asset",
         "snippets" => "snippet",
         "promptTemplates" => "prompt template",
         "apiRequests" => "API request",
@@ -534,6 +535,9 @@ impl ServerHandler for DevdrivrMcpService {
                     // The upsert handler checks each item's budget and reports errors by item.
                     ("notes_upsert", "items") => {}
                     ("note_assets_upload", "data") => check_argument_budget(value, 1, Some(&[]))?,
+                    ("notes_create" | "notes_update", "assets") => {
+                        check_argument_budget(value, 1, Some(&["data"]))?
+                    }
                     _ => check_argument_budget(value, 1, None)?,
                 }
             }

@@ -111,21 +111,52 @@ fn path_for(directory: &Path, id: &str, extension: &str) -> Result<PathBuf, Stri
     Ok(directory.join(format!("{id}.{extension}")))
 }
 
-fn find_asset(directory: &Path, id: &str) -> Result<(PathBuf, ImageFormat), String> {
+struct LoadedAsset {
+    path: PathBuf,
+    format: ImageFormat,
+    bytes: Vec<u8>,
+}
+
+fn load_asset(directory: &Path, id: &str) -> Result<Option<LoadedAsset>, String> {
     validate_id(id)?;
     for extension in EXTENSIONS {
         let path = path_for(directory, id, extension)?;
-        if path.is_file() {
-            let bytes =
-                fs::read(&path).map_err(|error| format!("Unable to read note asset: {error}"))?;
-            let format = validate_bytes(&bytes)?;
-            if format.extension != extension {
-                return Err("Stored note asset type does not match its filename".into());
-            }
-            return Ok((path, format));
+        if !path.is_file() {
+            continue;
         }
+        let file = match fs::File::open(&path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(format!("Unable to open note asset: {error}")),
+        };
+        let mut bytes = Vec::new();
+        file.take(MAX_ASSET_BYTES as u64 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|error| format!("Unable to read note asset: {error}"))?;
+        let format = validate_bytes(&bytes)?;
+        if format.extension != extension {
+            return Err("Stored note asset type does not match its filename".into());
+        }
+        return Ok(Some(LoadedAsset {
+            path,
+            format,
+            bytes,
+        }));
     }
-    Err("Note asset is missing".into())
+    Ok(None)
+}
+
+fn find_asset(directory: &Path, id: &str) -> Result<(PathBuf, ImageFormat), String> {
+    load_asset(directory, id)?
+        .map(|asset| (asset.path, asset.format))
+        .ok_or_else(|| "Note asset is missing".into())
+}
+
+pub(crate) fn read_asset_image(
+    directory: &Path,
+    id: &str,
+) -> Result<Option<(&'static str, Vec<u8>)>, String> {
+    Ok(load_asset(directory, id)?.map(|asset| (asset.format.mime_type, asset.bytes)))
 }
 
 fn unique_asset_id(directory: &Path) -> Result<String, String> {
@@ -192,6 +223,21 @@ impl PreparedAsset {
         };
         Ok(Self { id, bytes, format })
     }
+
+    pub(crate) fn would_replace(&self, directory: &Path) -> bool {
+        EXTENSIONS.iter().any(|extension| {
+            let path = directory.join(format!("{}.{extension}", self.id));
+            path.is_file()
+                && (*extension != self.format.extension || !has_same_bytes(&path, &self.bytes))
+        })
+    }
+}
+
+fn has_same_bytes(path: &Path, expected: &[u8]) -> bool {
+    let mut bytes = Vec::new();
+    fs::File::open(path)
+        .and_then(|file| file.take(expected.len() as u64 + 1).read_to_end(&mut bytes))
+        .is_ok_and(|_| bytes == expected)
 }
 
 pub(crate) fn read_local_image(path: &Path) -> Result<Vec<u8>, String> {
@@ -232,9 +278,7 @@ impl AssetWrites {
             .filter(|path| path.is_file())
             .collect::<Vec<_>>();
         let replaced = !existing.is_empty();
-        if existing.as_slice() == [path.clone()]
-            && fs::read(&path).is_ok_and(|bytes| bytes == asset.bytes)
-        {
+        if existing.as_slice() == [path.clone()] && has_same_bytes(&path, &asset.bytes) {
             return Ok((to_asset(&asset.id, path, asset.format)?, replaced));
         }
         if !self.backups.contains_key(&asset.id) {

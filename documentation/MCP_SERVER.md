@@ -18,6 +18,7 @@ The MCP server exposes devdrivr resources as tools:
 | Resource         | What It Contains                                 | MCP Capabilities                             |
 | ---------------- | ------------------------------------------------ | -------------------------------------------- |
 | Notes            | User notes, content, color, pinned state, tags   | List, get, create, update, upsert, delete    |
+| Note images      | Managed PNG, JPEG, GIF and WebP attachments      | Attach, upload, get, list, delete unused     |
 | Snippets         | Saved code/text snippets, language, folder, tags | List, get, create, update, delete            |
 | Prompt templates | Built-in and user prompt templates               | List, get, create, update, delete user-owned |
 | API requests     | Saved API client requests and collections        | List, get, create, update, delete requests   |
@@ -100,7 +101,7 @@ To allow an agent to create, update, or remove a resource:
 3. Apply settings or restart MCP.
 4. Restart the MCP client if it caches tool metadata.
 
-Use the smallest permission set for the task.
+Use the smallest permission set for the task. Replacing existing image bytes under a stable key requires `notes.update` on every note-image write path.
 
 ## Secret Handling
 
@@ -183,6 +184,8 @@ losing the newer edit.
 
 ## Sync a folder of guides
 
+For a one-off note, pass `content` and `assets` directly to `notes_create` or `notes_update`. On updates, send the `expectedUpdatedAt` returned by `notes_get` to protect concurrent edits. If the note write fails, the image imports are rolled back.
+
 Assign each source guide a stable `externalKey` and send its Markdown and screenshot inputs in a single `notes_upsert` batch.
 
 ```json
@@ -200,7 +203,7 @@ Assign each source guide a stable `externalKey` and send its Markdown and screen
 }
 ```
 
-For each asset, provide either standard base64 `data` or an absolute `path` on the machine running devdrivr. Use `data` when the screenshot is on the client's machine only. The asset's `ref` must exactly match an inline Markdown image destination in the note. Upsert preserves the image's alt text and optional title while replacing every matching destination with a `devdrivr-asset:<uuid>` URL. Reuse the same `externalKey` and refs on each run. Each item returns `created`, `updated`, `unchanged`, or `error`. A failing item leaves the other items eligible to commit. Supply `expectedUpdatedAt` from a previous read to protect an update from concurrent edits.
+For each asset, provide either standard base64 `data` or an absolute `path` on the machine running devdrivr. Use `data` when the screenshot is on the client's machine only. The asset's `ref` must exactly match an inline Markdown image destination in the note. Note writes preserve the image's alt text and optional title while replacing every matching destination with a `devdrivr-asset:<uuid>` URL. Reuse the same `externalKey` and refs on each run. Each item returns `created`, `updated`, `unchanged`, or `error`. A failing item leaves the other items eligible to commit. Supply `expectedUpdatedAt` from a previous read to protect an update from concurrent edits.
 
 Use `notes_list({ "externalKey": "training/getting-started" })` to find the live note and its timestamp. External keys are unique among live notes and capped at 512 characters. Pass an empty `externalKey` to `notes_update` to clear it. Restoring a trashed note fails with a conflict if a live note now holds its key.
 
@@ -208,12 +211,17 @@ Pass either `folderId` or a slash-separated `folder` path to note writes and lis
 
 Notes render CommonMark with GFM tables, strikethrough, autolinks, and task lists. Raw HTML is discarded and the rendered output is sanitized. To caption a screenshot, put an italic line below the image. Content is limited to 1 MiB, images to 10 MiB each after decoding, and upsert batches to 100 items within the 64 MiB HTTP request limit. Other text fields keep the 1 MiB limit.
 
-| Tool                 | Arguments and behavior                                                                                                                                                                                            | Permission                                                    |
-| -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
-| `notes_upsert`       | `items` array with per-item results                                                                                                                                                                               | `notes.create` for creates, `notes.update` for existing notes |
-| `note_assets_upload` | `data` or `path`, optional `key` and `filename`. Returns `assetId`, `url`, `mimeType`, `size`, and `replaced`. Reuse a key of up to 512 characters to replace the same asset, even when its image format changes. | `notes.create` or `notes.update`                              |
-| `note_assets_list`   | Optional `limit`, `cursor`, and `unreferencedOnly`. Returns a page of assets with `id`, `url`, `mimeType`, `size`, and `referencedBy` note IDs, including Trash.                                                  | `notes.read`                                                  |
-| `note_assets_delete` | `id` of the asset. If any note or trashed note references it, the error includes the note IDs.                                                                                                                    | `notes.delete`                                                |
+| Tool                 | Arguments and behavior                                                                                                                                                                                            | Permission                                                                |
+| -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------- |
+| `notes_upsert`       | `items` array with per-item results                                                                                                                                                                               | `notes.create` for creates, `notes.update` for existing notes             |
+| `note_assets_get`    | `id` from a managed image URL or the asset list. Returns the original image as an MCP image content block.                                                                                                        | `notes.read`                                                              |
+| `note_assets_upload` | `data` or `path`, optional `key` and `filename`. Returns `assetId`, `url`, `mimeType`, `size`, and `replaced`. Reuse a key of up to 512 characters to replace the same asset, even when its image format changes. | New image: `notes.create` or `notes.update`. Replacement: `notes.update`. |
+| `note_assets_list`   | Optional `limit`, `cursor`, and `unreferencedOnly`. Returns a page of assets with `id`, `url`, `mimeType`, `size`, and `referencedBy` note IDs, including Trash.                                                  | `notes.read`                                                              |
+| `note_assets_delete` | `id` of the asset. If any note or trashed note references it, the error includes the note IDs.                                                                                                                    | `notes.delete`                                                            |
+
+## Read an image from a note
+
+Call `notes_get` to read the Markdown. When an image destination is `devdrivr-asset:<uuid>`, pass the UUID as `id` to `note_assets_get`. This also works for images added in the desktop app. The result contains one image block with the MIME type and standard base64 bytes for an image of up to 10 MiB. An unknown ID returns a not-found error.
 
 ## Notes on list responses
 

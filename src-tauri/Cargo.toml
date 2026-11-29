@@ -66,6 +66,7 @@ tauri-plugin-single-instance = "2"
 # direct coverage.
 [dev-dependencies]
 tauri = { version = "2", features = ["test"] }
+rmcp = { version = "2.1.0", features = ["client"] }
 
 [profile.test]
 # Keep source locations in backtraces while reducing the debug info Cargo builds and links.

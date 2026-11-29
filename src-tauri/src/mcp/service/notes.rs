@@ -59,7 +59,7 @@ impl DevdrivrMcpService {
         page_payload("notes", values, page, total)
     }
 
-    #[tool(description = "Get one devdrivr note by ID.")]
+    #[tool(description = "Get one devdrivr note by ID. Use note_assets_get to read managed images referenced in its Markdown.")]
     pub(super) async fn notes_get(&self, Parameters(args): Parameters<IdArgs>) -> McpResult {
         self.ensure_permission("notes", "read").await?;
         let row = sqlx::query_as::<_, NoteRow>(
@@ -73,7 +73,7 @@ impl DevdrivrMcpService {
         to_json_text(self.note_value(row).await?)
     }
 
-    #[tool(description = "Create a devdrivr note by folderId or slash-separated folder path with an optional externalKey. Notes render CommonMark with GFM tables, strikethrough, autolinks and task lists. Raw HTML is discarded and rendered output is sanitized. Use italic text below an image for captions. Use devdrivr-asset:<uuid> for managed images. Limits: 1 MiB Markdown content, 10 MiB per image and 100 items per upsert batch.", output_schema = mutation_schema())]
+    #[tool(description = "Create a devdrivr note by folderId or slash-separated folder path with an optional externalKey. Pass assets to import images and replace matching inline Markdown destinations. Notes render CommonMark with GFM tables, strikethrough, autolinks and task lists. Raw HTML is discarded and rendered output is sanitized. Use italic text below an image for captions. Use devdrivr-asset:<uuid> for managed images. Limits: 1 MiB Markdown content, 10 MiB per image and 100 items per upsert batch.", output_schema = mutation_schema())]
     pub(super) async fn notes_create(
         &self,
         Parameters(args): Parameters<NoteCreateArgs>,
@@ -82,7 +82,7 @@ impl DevdrivrMcpService {
         let id = Uuid::new_v4().to_string();
         let now = now_ms();
         let title = args.title.unwrap_or_default();
-        let content = args.content.unwrap_or_default();
+        let mut content = args.content.unwrap_or_default();
         let color = args
             .color
             .as_deref()
@@ -124,6 +124,9 @@ impl DevdrivrMcpService {
             )
             .await?;
         let folder_id = folder_id.as_deref().unwrap_or("notes-inbox");
+        let asset_writes = self
+            .attach_note_images(args.assets, None, &mut content)
+            .await?;
         sqlx::query(
             "INSERT INTO notes (id, title, content, color, pinned, popped_out, created_at, updated_at, tags, folder_id, task_status, task_priority, task_due_date, external_key) VALUES ($1, $2, $3, $4, $5, 0, $6, $7, $8, $9, $10, $11, $12, $13)",
         )
@@ -145,13 +148,16 @@ impl DevdrivrMcpService {
         .map_err(|error| note_key_write_error(error, args.external_key.as_deref()))?;
         Self::replace_note_links(&mut transaction, &id, &content).await?;
         transaction.commit().await.map_err(db_error)?;
+        if let Some(writes) = asset_writes {
+            writes.commit();
+        }
         self.emit_note_folders_created(created_folders);
         self.emit_changed("notes", "create", Some(id.clone()));
         self.mutation_result(ResourceType::Notes, "create", &id)
             .await
     }
 
-    #[tool(description = "Update a devdrivr note by ID. An empty externalKey clears it. Notes render CommonMark with GFM tables, strikethrough, autolinks and task lists. Raw HTML is discarded and rendered output is sanitized. Use italic text below an image for captions. Use devdrivr-asset:<uuid> for managed images. Limits: 1 MiB Markdown content, 10 MiB per image and 100 items per upsert batch.", output_schema = mutation_schema())]
+    #[tool(description = "Update a devdrivr note by ID. An empty externalKey clears it. Pass assets to import images and replace matching inline Markdown destinations. Notes render CommonMark with GFM tables, strikethrough, autolinks and task lists. Raw HTML is discarded and rendered output is sanitized. Use italic text below an image for captions. Use devdrivr-asset:<uuid> for managed images. Limits: 1 MiB Markdown content, 10 MiB per image and 100 items per upsert batch.", output_schema = mutation_schema())]
     pub(super) async fn notes_update(
         &self,
         Parameters(args): Parameters<NoteUpdateArgs>,
@@ -177,7 +183,7 @@ impl DevdrivrMcpService {
             current.updated_at,
         )?;
         let title = args.title.unwrap_or_else(|| current.title.clone());
-        let content = args.content.unwrap_or_else(|| current.content.clone());
+        let mut content = args.content.unwrap_or_else(|| current.content.clone());
         let color = args
             .color
             .as_deref()
@@ -248,6 +254,9 @@ impl DevdrivrMcpService {
             )
             .await?;
         let folder_id = folder_id.or(current.folder_id);
+        let asset_writes = self
+            .attach_note_images(args.assets, None, &mut content)
+            .await?;
         let updated_at = std::cmp::max(now_ms(), current.updated_at + 1);
         sqlx::query(
             "UPDATE notes SET title=$2, content=$3, color=$4, pinned=$5, tags=$6, folder_id=$7, updated_at=$8, task_status=$9, task_priority=$10, task_due_date=$11, external_key=$12 WHERE id=$1",
@@ -269,6 +278,9 @@ impl DevdrivrMcpService {
         .map_err(|error| note_key_write_error(error, external_key.as_deref()))?;
         Self::replace_note_links(&mut transaction, &args.id, &content).await?;
         transaction.commit().await.map_err(db_error)?;
+        if let Some(writes) = asset_writes {
+            writes.commit();
+        }
         self.emit_note_folders_created(created_folders);
         self.emit_changed("notes", "update", Some(args.id.clone()));
         self.mutation_result(ResourceType::Notes, "update", &args.id)

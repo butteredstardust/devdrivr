@@ -159,6 +159,8 @@ pub(super) struct HelpArgs {
 pub(super) struct NoteCreateArgs {
     pub(super) title: Option<String>,
     pub(super) content: Option<String>,
+    /// Images to import and substitute for matching inline Markdown destinations.
+    pub(super) assets: Option<Vec<NoteAssetInput>>,
     pub(super) color: Option<String>,
     pub(super) pinned: Option<bool>,
     pub(super) tags: Option<Vec<String>>,
@@ -176,6 +178,8 @@ pub(super) struct NoteUpdateArgs {
     pub(super) id: String,
     pub(super) title: Option<String>,
     pub(super) content: Option<String>,
+    /// Images to import and substitute for matching inline Markdown destinations.
+    pub(super) assets: Option<Vec<NoteAssetInput>>,
     pub(super) color: Option<String>,
     pub(super) pinned: Option<bool>,
     pub(super) tags: Option<Vec<String>>,

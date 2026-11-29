@@ -50,6 +50,7 @@ pub(super) fn render_introspection(settings: McpSettings) -> McpResult {
                 "tags": true,
                 "createRequired": [],
                 "updateRequired": ["id"],
+                "assetsInput": "Pass assets to notes_create, notes_update, or notes_upsert. Each ref matches an inline Markdown image destination.",
                 "folderInput": "Pass folderId or a slash-separated folder path. Writes may create missing segments with notes.create.",
                 "listFilters": ["query", "folderId", "folder", "tag", "externalKey", "includeContent", "limit", "cursor"],
                 "upsert": {
@@ -69,7 +70,8 @@ pub(super) fn render_introspection(settings: McpSettings) -> McpResult {
                 "description": "Managed PNG, JPEG, GIF and WebP assets (10 MiB decoded). Asset references include notes in Trash.",
                 "urlScheme": "devdrivr-asset:<uuid>",
                 "uploads": "Supply data (standard base64) or path (absolute server-local path), with an optional stable key and filename.",
-                "permissions": { "upload": "notes.create or notes.update", "list": "notes.read", "delete": "notes.delete" }
+                "get": "Pass an id to note_assets_get for one MCP image block with base64 bytes and MIME type.",
+                "permissions": { "upload": "notes.create or notes.update", "replace": "notes.update", "get": "notes.read", "list": "notes.read", "delete": "notes.delete" }
             },
             "snippets": {
                 "description": "Reusable code or text snippets with ordered fragments.",
@@ -193,7 +195,7 @@ pub(super) fn render_introspection(settings: McpSettings) -> McpResult {
         },
         "tools": {
             "discovery": ["help", "search", "multi_get", "introspect", "counts"],
-            "notes": ["notes_list", "notes_get", "notes_create", "notes_update", "notes_delete", "notes_upsert", "note_assets_upload", "note_assets_list", "note_assets_delete", "resource_folders_list", "resource_folders_create", "resource_folders_update", "resource_folders_move", "resource_folders_trash", "resource_folders_restore", "resource_folders_permanent_delete", "resource_folders_empty_trash"],
+            "notes": ["notes_list", "notes_get", "notes_create", "notes_update", "notes_delete", "notes_upsert", "note_assets_upload", "note_assets_get", "note_assets_list", "note_assets_delete", "resource_folders_list", "resource_folders_create", "resource_folders_update", "resource_folders_move", "resource_folders_trash", "resource_folders_restore", "resource_folders_permanent_delete", "resource_folders_empty_trash"],
             "snippets": ["snippets_list", "snippets_get", "snippets_create", "snippets_update", "snippets_delete", "resource_folders_list", "resource_folders_create", "resource_folders_update", "resource_folders_move", "resource_folders_trash", "resource_folders_restore", "resource_folders_permanent_delete", "resource_folders_empty_trash"],
             "promptTemplates": ["prompt_templates_list", "prompt_templates_get", "prompt_templates_create", "prompt_templates_update", "prompt_templates_delete"],
             "apiRequests": ["api_requests_list", "api_requests_get", "api_requests_create", "api_requests_update", "api_requests_delete", "resource_folders_list", "resource_folders_create", "resource_folders_update", "resource_folders_move", "resource_folders_trash", "resource_folders_restore", "resource_folders_permanent_delete", "resource_folders_empty_trash"],
@@ -265,7 +267,8 @@ Primary resources:
 Quick start:
 - Search everything: `search({{"query":"react","limit":10}})`
 - Search tagged snippets: `search({{"types":["snippets"],"tags":["react","hooks"]}})`
-- Sync Markdown and screenshots by stable identity: `notes_upsert` and `note_assets_upload`
+- Attach and read note images: `notes_create`, `notes_update`, and `note_assets_get`
+- Sync Markdown and screenshots by stable identity: `notes_upsert`
 - Inspect schemas: `introspect()`
 - Count resources: `counts()`
 - Fetch selected records: `multi_get({{"ids":[{{"type":"notes","id":"..."}}]}})`
@@ -282,8 +285,10 @@ Use `help({{"topic":"tools"}})` for the tool reference and `help({{"topic":"clie
 fn permission_for_tool(name: &str) -> &'static str {
     match name {
         "notes_upsert" => return "notes.create for new notes, notes.update for existing notes",
-        "note_assets_upload" => return "notes.create or notes.update",
-        "note_assets_list" => return "notes.read",
+        "note_assets_upload" => {
+            return "notes.create or notes.update for upload, notes.update for replacement"
+        }
+        "note_assets_get" | "note_assets_list" => return "notes.read",
         "note_assets_delete" => return "notes.delete",
         _ => {}
     }
@@ -344,6 +349,7 @@ fn tool_pitfall(name: &str) -> &'static str {
         "trash_restore" => "Restoring requires update permission. A live note holding the same externalKey prevents the restore.",
         "notes_list" => "Pass includeContent: true for full Markdown. A folder path filter must already exist.",
         "notes_upsert" => "Use an exact inline image destination for each assets.ref and reuse externalKey on later syncs.",
+        "note_assets_get" => "Pass the UUID after devdrivr-asset: in note Markdown to read the original image.",
         "note_assets_delete" => "A reference from either a live or trashed note prevents deletion.",
         "api_requests_list" | "api_requests_get" => {
             "Auth secrets are redacted unless API request secret exposure is enabled in MCP settings."
@@ -459,7 +465,8 @@ fn help_workflows() -> String {
 1. Assign each guide a stable `externalKey` and keep its source Markdown and screenshots together.
 2. Call `notes_upsert` with up to 100 items. Include `folder: "Work/Guides"` and an `assets` entry with the exact image destination as `ref` and either base64 `data` or an absolute server-local `path`. Missing folders require `notes.create`.
 3. Reuse the same keys and refs on later runs. Read each result's status and ID. To fetch a guide's current version or content, use `notes_list({ "externalKey": "guide-key" })` and `notes_get`.
-4. For a standalone image, call `note_assets_upload` and use the returned `devdrivr-asset:<uuid>` URL in Markdown. `note_assets_list` reports note references including Trash, and `note_assets_delete` requires the image to be unreferenced.
+4. For a one-off note, pass the same `assets` input to `notes_create` or `notes_update`. For a standalone image, call `note_assets_upload` and use the returned `devdrivr-asset:<uuid>` URL in Markdown. Replacing existing image bytes under a stable key requires `notes.update`.
+5. To view an existing image, pass the UUID from the Markdown destination or `note_assets_list` to `note_assets_get`. The result contains one MCP image block, up to 10 MiB before base64 encoding. `note_assets_list` reports note references including Trash, and `note_assets_delete` requires the image to be unreferenced.
 
 Notes render CommonMark with GFM tables, strikethrough, autolinks and task lists. Raw HTML is discarded and output is sanitized. Place an italic line below an image for a caption.
 "#
@@ -537,7 +544,7 @@ Limits:
 - Search and list default to `{default_results}` results and cap at `{max_results}`.
 - List responses carry `total`, `limit` and `hasMore`. Raise `limit` when `hasMore` is true.
 - `multi_get` accepts at most `{max_multi_get}` IDs.
-- A request body is capped at 64 MiB. A single text field is capped at 1 MiB, except for base64 image data in `note_assets_upload` and `notes_upsert` (10 MiB decoded per image).
+- A request body is capped at 64 MiB. A single text field is capped at 1 MiB, except for base64 image data in `note_assets_upload` and in `assets` on note writes (10 MiB decoded per image).
 - A list field accepts at most `{max_items}` items. A tool call is cancelled after `{tool_timeout}`s.
 - Update and delete accept `expectedUpdatedAt`. Send the `updatedAt` you read to be told about a
   concurrent edit instead of overwriting it.
