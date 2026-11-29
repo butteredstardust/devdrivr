@@ -343,6 +343,9 @@ export const useApiStore = create<ApiStore>((set) => ({
       body: request.body,
       bodyMode: request.bodyMode,
       auth: request.auth,
+      ...(request.sensitiveQueryParams
+        ? { sensitiveQueryParams: request.sensitiveQueryParams }
+        : {}),
       createdAt: now,
       updatedAt: now,
     }))

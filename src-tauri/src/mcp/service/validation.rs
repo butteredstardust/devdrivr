@@ -130,12 +130,25 @@ pub(super) fn validate_template_optimized_for(
 }
 
 pub(super) fn validate_task_due_date(value: &str) -> std::result::Result<String, McpError> {
+    validate_local_date("taskDueDate", value)
+}
+
+pub(super) fn validate_local_date(
+    argument: &str,
+    value: &str,
+) -> std::result::Result<String, McpError> {
     let parts = value
         .split('-')
         .map(str::parse::<u32>)
         .collect::<std::result::Result<Vec<_>, _>>();
     let valid = parts.ok().is_some_and(|parts| {
-        if parts.len() != 3 || value.len() != 10 {
+        let bytes = value.as_bytes();
+        if parts.len() != 3
+            || bytes.len() != 10
+            || bytes[4] != b'-'
+            || bytes[7] != b'-'
+            || bytes.iter().filter(|byte| byte.is_ascii_digit()).count() != 8
+        {
             return false;
         }
         let (year, month, day) = (parts[0], parts[1], parts[2]);
@@ -152,7 +165,7 @@ pub(super) fn validate_task_due_date(value: &str) -> std::result::Result<String,
     });
     if !valid {
         return Err(invalid_argument(
-            "taskDueDate",
+            argument,
             format!("Invalid local calendar date: {value}"),
             &["Use a real date in YYYY-MM-DD form"],
         ));
@@ -186,7 +199,11 @@ pub(super) fn normalize_api_header_entry(entry: Value) -> std::result::Result<Va
             )))
         }
     };
-    Ok(json!({ "key": key, "value": value, "enabled": enabled }))
+    let mut header = json!({ "key": key, "value": value, "enabled": enabled });
+    if obj.get("sensitive") == Some(&Value::Bool(true)) {
+        header["sensitive"] = Value::Bool(true);
+    }
+    Ok(header)
 }
 
 /// Accept a method the API Client can send.

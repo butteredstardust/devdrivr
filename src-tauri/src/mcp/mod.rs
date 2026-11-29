@@ -6,7 +6,7 @@ use std::{io::ErrorKind, net::SocketAddr, path::PathBuf, sync::Arc, time::Durati
 use axum::{
     body::{to_bytes, Body},
     extract::{Request, State},
-    http::{HeaderMap, Method, StatusCode},
+    http::{header::ORIGIN, HeaderMap, Method, StatusCode},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::get,
@@ -127,6 +127,17 @@ async fn auth_middleware(
     request: axum::extract::Request,
     next: Next,
 ) -> Result<Response, StatusCode> {
+    let mut origins = headers.get_all(ORIGIN).iter();
+    if let Some(origin) = origins.next() {
+        let port = settings.read().await.port;
+        let allowed = [
+            format!("http://127.0.0.1:{port}"),
+            format!("http://localhost:{port}"),
+        ];
+        if origins.next().is_some() || !allowed.iter().any(|expected| origin == expected.as_str()) {
+            return Err(StatusCode::FORBIDDEN);
+        }
+    }
     if shared_bearer_is_authorized(&settings, &headers).await {
         Ok(next.run(request).await)
     } else {
@@ -208,7 +219,9 @@ async fn start_server(
     let last_error = Arc::new(RwLock::new(None));
     let service_settings = shared_settings.clone();
     let service_app = app.clone();
-    let mcp_service = StreamableHttpService::new(
+    let router = build_mcp_router(
+        shared_settings.clone(),
+        cancellation.child_token(),
         move || {
             Ok(DevdrivrMcpService::new(
                 pool.clone(),
@@ -216,18 +229,7 @@ async fn start_server(
                 service_app.clone(),
             ))
         },
-        LocalSessionManager::default().into(),
-        StreamableHttpServerConfig::default().with_cancellation_token(cancellation.child_token()),
     );
-
-    let router = Router::new()
-        .route("/health", get(health))
-        .nest_service("/mcp", mcp_service)
-        .layer(middleware::from_fn(limit_mcp_body))
-        .layer(middleware::from_fn_with_state(
-            shared_settings.clone(),
-            auth_middleware,
-        ));
 
     let shutdown = cancellation.clone();
     let error_slot = last_error.clone();
@@ -257,6 +259,23 @@ async fn start_server(
         shutdown_running(running).await;
     }
     Ok(status)
+}
+
+fn build_mcp_router(
+    settings: SharedSettings,
+    cancellation: CancellationToken,
+    service_factory: impl Fn() -> std::io::Result<DevdrivrMcpService> + Send + Sync + 'static,
+) -> Router {
+    let mcp_service = StreamableHttpService::new(
+        service_factory,
+        LocalSessionManager::default().into(),
+        StreamableHttpServerConfig::default().with_cancellation_token(cancellation),
+    );
+    Router::new()
+        .route("/health", get(health))
+        .nest_service("/mcp", mcp_service)
+        .layer(middleware::from_fn(limit_mcp_body))
+        .layer(middleware::from_fn_with_state(settings, auth_middleware))
 }
 
 /// Bounds the MCP request body before it is buffered. rmcp collects the raw body itself instead
@@ -517,6 +536,78 @@ mod tests {
             .local_addr()
             .expect("listener should have an address");
         assert!(address.ip().is_loopback());
+    }
+
+    #[tokio::test]
+    async fn streamable_http_requires_bearer_auth_and_validates_browser_origins() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let mut settings = startable_settings();
+        settings.port = address.port();
+        let key = settings.api_key.clone();
+        let settings = Arc::new(RwLock::new(settings));
+        let service_settings = settings.clone();
+        let pool = SqlitePoolOptions::new()
+            .connect_lazy("sqlite::memory:")
+            .unwrap();
+        let cancellation = CancellationToken::new();
+        let router = build_mcp_router(settings, cancellation.child_token(), move || {
+            Ok(DevdrivrMcpService::new_detached(
+                pool.clone(),
+                service_settings.clone(),
+            ))
+        });
+        let shutdown = cancellation.clone();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, router)
+                .with_graceful_shutdown(shutdown.cancelled_owned())
+                .await
+                .unwrap();
+        });
+
+        let allowed = format!("Origin: http://{address}\r\n");
+        let valid_bearer = format!("Authorization: Bearer {key}\r\n");
+        let body = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"integration-test","version":"1"}}}"#;
+        for (headers, expected) in [
+            (String::new(), 401),
+            ("Authorization: Bearer incorrect\r\n".to_owned(), 401),
+            (valid_bearer.clone(), 200),
+            (format!("{valid_bearer}{allowed}"), 200),
+            (
+                format!("{valid_bearer}Origin: https://example.test\r\n"),
+                403,
+            ),
+            (format!("{valid_bearer}{allowed}{allowed}"), 403),
+        ] {
+            let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
+            stream.write_all(format!(
+                "POST /mcp HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\n{headers}Content-Length: {}\r\n\r\n{body}",
+                body.len()
+            ).as_bytes()).await.unwrap();
+            let mut status = String::new();
+            tokio::time::timeout(
+                Duration::from_secs(3),
+                BufReader::new(stream).read_line(&mut status),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            assert_eq!(
+                status
+                    .split_whitespace()
+                    .nth(1)
+                    .unwrap()
+                    .parse::<u16>()
+                    .unwrap(),
+                expected,
+                "{status}"
+            );
+        }
+
+        cancellation.cancel();
+        server.await.unwrap();
     }
 
     #[test]

@@ -14,6 +14,14 @@ pub(super) struct ListArgs {
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub(super) struct SnippetListArgs {
+    #[serde(flatten)]
+    pub(super) page: ListArgs,
+    /// Filter by favorite status. Omit to include both favorites and other snippets.
+    pub(super) favorite: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct NoteListArgs {
     pub(super) query: Option<String>,
@@ -25,6 +33,14 @@ pub(super) struct NoteListArgs {
     pub(super) folder: Option<String>,
     pub(super) tag: Option<String>,
     pub(super) external_key: Option<String>,
+    pub(super) task_status: Option<String>,
+    pub(super) task_priority: Option<String>,
+    /// Earliest due date to include (YYYY-MM-DD).
+    pub(super) task_due_from: Option<String>,
+    /// Latest due date to include (YYYY-MM-DD).
+    pub(super) task_due_through: Option<String>,
+    /// Only unfinished tasks due before today on the computer running devdrivr.
+    pub(super) overdue: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -159,6 +175,8 @@ pub(super) struct HelpArgs {
 pub(super) struct NoteCreateArgs {
     pub(super) title: Option<String>,
     pub(super) content: Option<String>,
+    /// Images to import and substitute for matching inline Markdown destinations.
+    pub(super) assets: Option<Vec<NoteAssetInput>>,
     pub(super) color: Option<String>,
     pub(super) pinned: Option<bool>,
     pub(super) tags: Option<Vec<String>>,
@@ -176,6 +194,8 @@ pub(super) struct NoteUpdateArgs {
     pub(super) id: String,
     pub(super) title: Option<String>,
     pub(super) content: Option<String>,
+    /// Images to import and substitute for matching inline Markdown destinations.
+    pub(super) assets: Option<Vec<NoteAssetInput>>,
     pub(super) color: Option<String>,
     pub(super) pinned: Option<bool>,
     pub(super) tags: Option<Vec<String>>,
@@ -201,6 +221,7 @@ pub(super) struct SnippetCreateArgs {
     pub(super) description: Option<String>,
     pub(super) fragments: Option<Vec<SnippetFragmentInput>>,
     pub(super) tags: Option<Vec<String>>,
+    pub(super) favorite: Option<bool>,
     pub(super) folder_id: Option<String>,
     pub(super) folder: Option<String>,
 }
@@ -215,6 +236,7 @@ pub(super) struct SnippetUpdateArgs {
     pub(super) description: Option<String>,
     pub(super) fragments: Option<Vec<SnippetFragmentInput>>,
     pub(super) tags: Option<Vec<String>>,
+    pub(super) favorite: Option<bool>,
     pub(super) folder_id: Option<String>,
     pub(super) folder: Option<String>,
     /// The `updatedAt` the caller last read. A different value fails with `CONFLICT`.
@@ -270,6 +292,8 @@ pub(super) struct ApiRequestCreateArgs {
     pub(super) method: String,
     pub(super) url: String,
     pub(super) headers: Option<Value>,
+    /// Query parameter names whose values should be protected on MCP reads.
+    pub(super) sensitive_query_params: Option<Vec<String>>,
     pub(super) body: Option<String>,
     pub(super) body_mode: Option<String>,
     pub(super) auth: Option<Value>,
@@ -285,6 +309,8 @@ pub(super) struct ApiRequestUpdateArgs {
     pub(super) method: Option<String>,
     pub(super) url: Option<String>,
     pub(super) headers: Option<Value>,
+    /// Query parameter names whose values should be protected on MCP reads.
+    pub(super) sensitive_query_params: Option<Vec<String>>,
     pub(super) body: Option<String>,
     pub(super) body_mode: Option<String>,
     pub(super) auth: Option<Value>,

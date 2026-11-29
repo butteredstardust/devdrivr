@@ -314,7 +314,7 @@ export function McpTab() {
         </div>
         <SettingRow
           label="Expose API request secrets"
-          hint="Allow authenticated MCP clients to read saved bearer/basic auth values"
+          hint="Allow authenticated MCP clients to read protected auth, header, and query values"
         >
           <Toggle
             checked={settings.apiRequestsExposeSecrets}

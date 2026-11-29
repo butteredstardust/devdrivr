@@ -1,4 +1,4 @@
-use std::{cmp::Ordering, sync::Arc, time::Duration};
+use std::{sync::Arc, time::Duration};
 
 use rmcp::{
     handler::server::{router::tool::ToolRouter, wrapper::Parameters},
@@ -30,8 +30,10 @@ mod notes_upsert;
 mod paging;
 mod prompt_templates;
 mod request_fields;
+mod request_secrets;
 mod resource_type;
 mod rows;
+mod search;
 mod snippets;
 mod trash;
 mod validation;
@@ -141,6 +143,7 @@ fn error_data(
 fn resource_display_name(resource: &str) -> &str {
     match resource {
         "notes" => "note",
+        "noteAssets" => "note asset",
         "snippets" => "snippet",
         "promptTemplates" => "prompt template",
         "apiRequests" => "API request",
@@ -367,7 +370,7 @@ impl DevdrivrMcpService {
 
     /// WARNING: emits no change events. Use only where no Tauri runtime exists.
     #[cfg(test)]
-    fn new_detached(pool: SqlitePool, settings: SharedSettings) -> Self {
+    pub(super) fn new_detached(pool: SqlitePool, settings: SharedSettings) -> Self {
         Self {
             pool,
             settings,
@@ -534,6 +537,9 @@ impl ServerHandler for DevdrivrMcpService {
                     // The upsert handler checks each item's budget and reports errors by item.
                     ("notes_upsert", "items") => {}
                     ("note_assets_upload", "data") => check_argument_budget(value, 1, Some(&[]))?,
+                    ("notes_create" | "notes_update", "assets") => {
+                        check_argument_budget(value, 1, Some(&["data"]))?
+                    }
                     _ => check_argument_budget(value, 1, None)?,
                 }
             }

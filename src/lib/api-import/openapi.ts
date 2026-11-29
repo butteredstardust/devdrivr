@@ -51,7 +51,7 @@ export function importOpenApi(root: PlainRecord): ApiImportResult {
       const headers = openApiHeaders(operation, body)
       const apiKey = openApiApiKey(root, operation, builder)
       if (apiKey?.location === 'header') {
-        headers.push({ key: apiKey.name, value: apiKey.value, enabled: true })
+        headers.push({ key: apiKey.name, value: apiKey.value, enabled: true, sensitive: true })
       } else if (apiKey?.location === 'query') {
         queryParams.push(`${encodeURIComponent(apiKey.name)}=${encodeURIComponent(apiKey.value)}`)
       }
@@ -64,6 +64,7 @@ export function importOpenApi(root: PlainRecord): ApiImportResult {
         body,
         bodyMode: body ? 'json' : 'none',
         auth,
+        ...(apiKey?.location === 'query' ? { sensitiveQueryParams: [apiKey.name] } : {}),
         collectionKey,
       })
     }

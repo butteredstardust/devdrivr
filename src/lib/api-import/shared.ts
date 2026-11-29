@@ -128,6 +128,7 @@ export function normalizeHeaders(value: unknown): ApiHeader[] {
         key,
         value: typeof obj['value'] === 'string' ? obj['value'] : '',
         enabled: typeof obj['enabled'] === 'boolean' ? obj['enabled'] : !obj['disabled'],
+        ...(obj['sensitive'] === true ? { sensitive: true } : {}),
       }
     })
     .filter((header): header is ApiHeader => header !== null)

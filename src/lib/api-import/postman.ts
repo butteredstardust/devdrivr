@@ -77,7 +77,7 @@ function importPostmanItem(
   const apiKey = postmanApiKey(authValue)
   if (apiKey) {
     if (apiKey.location === 'header') {
-      headers.push({ key: apiKey.key, value: apiKey.value, enabled: true })
+      headers.push({ key: apiKey.key, value: apiKey.value, enabled: true, sensitive: true })
     } else if (apiKey.location === 'query') {
       url = appendQueryParams(url, [
         `${encodeURIComponent(apiKey.key)}=${encodeURIComponent(apiKey.value)}`,
@@ -97,6 +97,7 @@ function importPostmanItem(
     // always downgrade it.
     bodyMode: declaredBodyMode ?? (body ? detectBodyMode(body) : 'none'),
     auth: normalizeAuth(authValue),
+    ...(apiKey?.location === 'query' ? { sensitiveQueryParams: [apiKey.key] } : {}),
     collectionKey,
   })
 }

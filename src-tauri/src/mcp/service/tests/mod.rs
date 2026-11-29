@@ -5,7 +5,7 @@ use crate::mcp::types::McpPermissions;
 ///
 /// Include the shipped files so schema changes reach the tests and cannot diverge from a
 /// hand-written test schema.
-const MIGRATIONS: [&str; 18] = [
+const MIGRATIONS: [&str; 19] = [
     include_str!("../../../../migrations/001_initial.sql"),
     include_str!("../../../../migrations/002_api_client.sql"),
     include_str!("../../../../migrations/003_notes_tags.sql"),
@@ -24,6 +24,7 @@ const MIGRATIONS: [&str; 18] = [
     include_str!("../../../../migrations/017_snippet_fragments.sql"),
     include_str!("../../../../migrations/019_prompt_template_category_repair.sql"),
     include_str!("../../../../migrations/020_note_external_key.sql"),
+    include_str!("../../../../migrations/021_api_sensitive_query_params.sql"),
 ];
 
 fn resource_permissions(
@@ -1054,3 +1055,7 @@ fn system_inboxes_are_immutable_and_default_language_is_snippets_only() {
 }
 
 mod note_sync;
+
+mod search_and_filters;
+
+mod request_credentials;

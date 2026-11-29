@@ -5,7 +5,7 @@ Use the local Model Context Protocol (MCP) server to let CLI agents use devdrivr
 The MCP server uses these local-first settings:
 
 - It binds to `127.0.0.1` only.
-- It uses bearer-token authentication.
+- It uses bearer-token authentication. HTTP requests with an Origin header must come from the configured loopback address or localhost on the MCP port.
 - It is disabled by default on first run.
 - It starts automatically when devdrivr starts if MCP is enabled.
 - It reads and writes the same local SQLite database as the desktop app.
@@ -18,6 +18,7 @@ The MCP server exposes devdrivr resources as tools:
 | Resource         | What It Contains                                 | MCP Capabilities                             |
 | ---------------- | ------------------------------------------------ | -------------------------------------------- |
 | Notes            | User notes, content, color, pinned state, tags   | List, get, create, update, upsert, delete    |
+| Note images      | Managed PNG, JPEG, GIF and WebP attachments      | Attach, upload, get, list, delete unused     |
 | Snippets         | Saved code/text snippets, language, folder, tags | List, get, create, update, delete            |
 | Prompt templates | Built-in and user prompt templates               | List, get, create, update, delete user-owned |
 | API requests     | Saved API client requests and collections        | List, get, create, update, delete requests   |
@@ -52,7 +53,7 @@ Open **Settings > MCP** before you connect an MCP client.
 | Port                       | Local MCP port. Default is `17347`; valid range is `1024-65535`  |
 | API key                    | Bearer token required by MCP clients                             |
 | Permissions                | Per-resource read/create/update/delete access                    |
-| Expose API request secrets | Controls whether saved API request auth secrets are returned     |
+| Expose API request secrets | Controls whether protected API request values are returned       |
 
 Use the settings panel to check status, start, stop, restart, copy keys, and rotate keys.
 
@@ -100,13 +101,13 @@ To allow an agent to create, update, or remove a resource:
 3. Apply settings or restart MCP.
 4. Restart the MCP client if it caches tool metadata.
 
-Use the smallest permission set for the task.
+Use the smallest permission set for the task. Replacing existing image bytes under a stable key requires `notes.update` on every note-image write path.
 
 ## Secret Handling
 
 The server never returns the MCP API key through `help` or `introspect`.
 
-Saved API request authentication secrets are redacted by default. Redacted fields use:
+Saved bearer tokens, basic-auth passwords, and protected header and query values are redacted by default. The auth object uses:
 
 ```json
 {
@@ -115,7 +116,9 @@ Saved API request authentication secrets are redacted by default. Redacted field
 }
 ```
 
-When **Expose API request secrets** is disabled, agents can list and update API requests without bearer tokens or basic-auth passwords. Updating a redacted value keeps the existing secret unless the agent supplies a new value.
+Headers and URL query parameters use `***REDACTED***` as the value. When that value is sent back on an update, devdrivr keeps the saved value for the same header or parameter. Supply a new value to replace it. Search and list filters use the values visible to the caller.
+
+Postman and OpenAPI API-key imports retain the header or parameter name as protected metadata. MCP writes can mark custom headers with `sensitive: true` and add query names with `sensitiveQueryParams`. Common credential names such as `Authorization`, `Cookie`, `X-API-Key`, and `access_token` are protected on older requests too. Request bodies and custom credentials previously saved without metadata remain ordinary request content.
 
 ## Useful Agent Workflows
 
@@ -183,6 +186,8 @@ losing the newer edit.
 
 ## Sync a folder of guides
 
+For a one-off note, pass `content` and `assets` directly to `notes_create` or `notes_update`. On updates, send the `expectedUpdatedAt` returned by `notes_get` to protect concurrent edits. If the note write fails, the image imports are rolled back.
+
 Assign each source guide a stable `externalKey` and send its Markdown and screenshot inputs in a single `notes_upsert` batch.
 
 ```json
@@ -200,7 +205,7 @@ Assign each source guide a stable `externalKey` and send its Markdown and screen
 }
 ```
 
-For each asset, provide either standard base64 `data` or an absolute `path` on the machine running devdrivr. Use `data` when the screenshot is on the client's machine only. The asset's `ref` must exactly match an inline Markdown image destination in the note. Upsert preserves the image's alt text and optional title while replacing every matching destination with a `devdrivr-asset:<uuid>` URL. Reuse the same `externalKey` and refs on each run. Each item returns `created`, `updated`, `unchanged`, or `error`. A failing item leaves the other items eligible to commit. Supply `expectedUpdatedAt` from a previous read to protect an update from concurrent edits.
+For each asset, provide either standard base64 `data` or an absolute `path` on the machine running devdrivr. Use `data` when the screenshot is on the client's machine only. The asset's `ref` must exactly match an inline Markdown image destination in the note. Note writes preserve the image's alt text and optional title while replacing every matching destination with a `devdrivr-asset:<uuid>` URL. Reuse the same `externalKey` and refs on each run. Each item returns `created`, `updated`, `unchanged`, or `error`. A failing item leaves the other items eligible to commit. Supply `expectedUpdatedAt` from a previous read to protect an update from concurrent edits.
 
 Use `notes_list({ "externalKey": "training/getting-started" })` to find the live note and its timestamp. External keys are unique among live notes and capped at 512 characters. Pass an empty `externalKey` to `notes_update` to clear it. Restoring a trashed note fails with a conflict if a live note now holds its key.
 
@@ -208,12 +213,29 @@ Pass either `folderId` or a slash-separated `folder` path to note writes and lis
 
 Notes render CommonMark with GFM tables, strikethrough, autolinks, and task lists. Raw HTML is discarded and the rendered output is sanitized. To caption a screenshot, put an italic line below the image. Content is limited to 1 MiB, images to 10 MiB each after decoding, and upsert batches to 100 items within the 64 MiB HTTP request limit. Other text fields keep the 1 MiB limit.
 
-| Tool                 | Arguments and behavior                                                                                                                                                                                            | Permission                                                    |
-| -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
-| `notes_upsert`       | `items` array with per-item results                                                                                                                                                                               | `notes.create` for creates, `notes.update` for existing notes |
-| `note_assets_upload` | `data` or `path`, optional `key` and `filename`. Returns `assetId`, `url`, `mimeType`, `size`, and `replaced`. Reuse a key of up to 512 characters to replace the same asset, even when its image format changes. | `notes.create` or `notes.update`                              |
-| `note_assets_list`   | Optional `limit`, `cursor`, and `unreferencedOnly`. Returns a page of assets with `id`, `url`, `mimeType`, `size`, and `referencedBy` note IDs, including Trash.                                                  | `notes.read`                                                  |
-| `note_assets_delete` | `id` of the asset. If any note or trashed note references it, the error includes the note IDs.                                                                                                                    | `notes.delete`                                                |
+| Tool                 | Arguments and behavior                                                                                                                                                                                            | Permission                                                                |
+| -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------- |
+| `notes_upsert`       | `items` array with per-item results                                                                                                                                                                               | `notes.create` for creates, `notes.update` for existing notes             |
+| `note_assets_get`    | `id` from a managed image URL or the asset list. Returns the original image as an MCP image content block.                                                                                                        | `notes.read`                                                              |
+| `note_assets_upload` | `data` or `path`, optional `key` and `filename`. Returns `assetId`, `url`, `mimeType`, `size`, and `replaced`. Reuse a key of up to 512 characters to replace the same asset, even when its image format changes. | New image: `notes.create` or `notes.update`. Replacement: `notes.update`. |
+| `note_assets_list`   | Optional `limit`, `cursor`, and `unreferencedOnly`. Returns a page of assets with `id`, `url`, `mimeType`, `size`, and `referencedBy` note IDs, including Trash.                                                  | `notes.read`                                                              |
+| `note_assets_delete` | `id` of the asset. If any note or trashed note references it, the error includes the note IDs.                                                                                                                    | `notes.delete`                                                            |
+
+## Read an image from a note
+
+Call `notes_get` to read the Markdown. When an image destination is `devdrivr-asset:<uuid>`, pass the UUID as `id` to `note_assets_get`. This also works for images added in the desktop app. The result contains one image block with the MIME type and standard base64 bytes for an image of up to 10 MiB. An unknown ID returns a not-found error.
+
+## Find tasks and favorite snippets
+
+List high-priority, unfinished tasks due before today on the computer running devdrivr:
+
+```text
+notes_list({ "taskPriority": "high", "overdue": true, "limit": 25 })
+```
+
+Use `taskStatus`, `taskPriority`, and inclusive `taskDueFrom` and `taskDueThrough` dates in `YYYY-MM-DD` form. Combine them with folder, tag, or text filters. Due-date filters exclude notes without task status or a due date. `overdue: true` also excludes completed tasks and tasks due today. Compact results include `taskStatus`, `taskPriority`, and `taskDueDate` even when Markdown is omitted.
+
+Set `favorite: true` or `favorite: false` in `snippets_create` or `snippets_update`. Use the same filter in `snippets_list` to find favorites or other snippets. Existing snippets with the legacy favorite tag still count as favorites.
 
 ## Notes on list responses
 
@@ -262,7 +284,7 @@ non-ASCII letter does not match.
 | Permission denied            | Enable the specific resource action in Settings > MCP             |
 | Port already in use          | Change the MCP port in Settings > MCP and restart                 |
 | Missing data in results      | Check resource permissions and search filters                     |
-| API auth fields are redacted | Enable secret exposure only if the task requires it               |
+| API credentials are redacted | Enable secret exposure only if the task requires it               |
 
 For agent discovery, call:
 

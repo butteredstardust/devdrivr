@@ -4,6 +4,7 @@ import {
   asArray,
   asRecord,
   asString,
+  asStringArray,
   createBuilder,
   finishBuilder,
   normalizeAuth,
@@ -60,6 +61,7 @@ export function importDevdrivrJson(content: string): ApiImportResult {
       collectionKey = addCollection(builder, collectionName, asString(obj['collectionKey']))
     }
 
+    const sensitiveQueryParams = asStringArray(obj['sensitiveQueryParams'])
     builder.requests.push({
       name,
       method: normalizeMethod(asString(obj['method'])),
@@ -68,6 +70,7 @@ export function importDevdrivrJson(content: string): ApiImportResult {
       body: asString(obj['body']) ?? '',
       bodyMode: normalizeBodyMode(asString(obj['bodyMode'])),
       auth: normalizeAuth(obj['auth']),
+      ...(sensitiveQueryParams.length > 0 ? { sensitiveQueryParams } : {}),
       collectionKey,
     })
   }
