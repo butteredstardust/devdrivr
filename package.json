@@ -114,5 +114,8 @@
     "vite": "^7.0.4",
     "vite-plugin-node-stdlib-browser": "^0.2.1",
     "vitest": "^4.1.0"
+  },
+  "overrides": {
+    "cross-spawn": "^7.1.2"
   }
 }
