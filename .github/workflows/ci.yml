@@ -7,6 +7,8 @@ on:
       - main
   # Release calls this workflow and builds only after it passes. See release.yml.
   workflow_call:
+  # Lets CI be re-run by hand on any branch without cutting a release (release.yml only fires on push).
+  workflow_dispatch:
 
 concurrency:
   # A called workflow inherits the caller's `github.workflow`. Without the `-ci-` part, CI called
